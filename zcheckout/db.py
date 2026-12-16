@@ -38,3 +38,19 @@ def q(sql, args=(), one=False):
 def x(sql, args=()):
     with _lock:
         c = db(); c.execute(sql, args); c.commit()
+
+
+def backup():
+    """Consistent copies of the app databases in DATA/backup, for file-level backups (a live sqlite file plus its
+    WAL copied as files can be torn). Written to a temp file, then renamed, so a copy is always whole."""
+    d = os.path.join(config.DATA, "backup")
+    os.makedirs(d, exist_ok=True)
+    for name in ("app.sqlite", "pulse-history.sqlite"):
+        src_path = os.path.join(config.DATA, name)
+        if not os.path.exists(src_path):
+            continue
+        tmp = os.path.join(d, name + ".tmp")
+        src = sqlite3.connect(src_path, timeout=10); dst = sqlite3.connect(tmp)
+        try: src.backup(dst)
+        finally: dst.close(); src.close()
+        os.replace(tmp, os.path.join(d, name))

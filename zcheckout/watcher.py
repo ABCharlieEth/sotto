@@ -56,6 +56,8 @@ def scan_merchant(m):
     return tip
 
 STATE = {"tip": None, "last": None, "error": None}
+BACKUP = {"at": 0}
+BACKUP_EVERY = 6 * 3600  # consistent sqlite copies in DATA/backup for the nightly file backup
 
 def loop():
     while True:
@@ -65,6 +67,10 @@ def loop():
                 if db.q("SELECT 1 FROM invoices WHERE merchant_id=? AND " + WATCHED, (m["id"], late_cutoff()), one=True):
                     STATE["tip"] = scan_merchant(m)
             STATE["last"] = int(time.time()); STATE["error"] = None
+            if time.time() - BACKUP["at"] > BACKUP_EVERY:
+                BACKUP["at"] = time.time()
+                try: db.backup()
+                except Exception: traceback.print_exc()
         except Exception as e:
             STATE["error"] = str(e)[:300]; traceback.print_exc()
         time.sleep(config.POLL)
