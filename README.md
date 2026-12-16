@@ -4,6 +4,9 @@ Private Zcash payments for real shops, and a live view of the network they run o
 
 Sotto has two parts in one app: **Pay**, a shielded checkout, and **Pulse**, a live dashboard of the Zcash network.
 
+**Sotto has no token.** It is a payment tool for Zcash and has never issued a coin. Any "Sotto" token or meme coin
+is not this project.
+
 ## Pay
 
 Accept private Zcash payments with a link.
