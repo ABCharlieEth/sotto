@@ -1,6 +1,7 @@
 """Syncs each merchant's view-only wallet and matches received outputs to open invoices.
 Match order: the invoice's own memo ("zc:<id>"), then the invoice's own diversified address."""
-import json, threading, time, traceback, urllib.request
+import http.client, ipaddress, json, socket, ssl, threading, time, traceback
+from urllib.parse import urlsplit
 from . import config, db, devtool
 
 def _webhook(m, inv):
@@ -9,10 +10,40 @@ def _webhook(m, inv):
                        "amount_zat": inv["amount_zat"], "received_zat": inv["received_zat"], "txid": inv["txid"],
                        "confirmations": inv["confirmations"], "network": config.NETWORK}).encode()
     try:
-        urllib.request.urlopen(urllib.request.Request(m["webhook"], data=body, headers={"content-type": "application/json"}), timeout=10)
+        _post(m["webhook"], body)
         return True
     except Exception:
         return False
+
+def _public_address(host, port):
+    """The address to connect to, only if every address the name resolves to is public. A webhook is a URL chosen by
+    a stranger: it must never reach this server's own services or a private network. The caller connects to exactly
+    this address, so a second DNS answer cannot swap a private one in."""
+    found = []
+    for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        a = ipaddress.ip_address(info[4][0].split("%")[0])
+        if a.version == 6 and a.ipv4_mapped: a = a.ipv4_mapped
+        if not a.is_global: raise ValueError("webhook host resolves to a non-public address")
+        found.append(info[4][0])
+    if not found: raise ValueError("webhook host does not resolve")
+    return found[0]
+
+def _post(url, body, timeout=10):
+    """POST JSON to an https URL on a public address. Redirects are not followed: the endpoint must answer itself."""
+    u = urlsplit(url)
+    if u.scheme != "https" or not u.hostname: raise ValueError("webhook must be an https URL")
+    port = u.port or 443
+    ctx = ssl.create_default_context()
+    sock = socket.create_connection((_public_address(u.hostname, port), port), timeout=timeout)
+    conn = http.client.HTTPSConnection(u.hostname, port, timeout=timeout, context=ctx)
+    try:
+        conn.sock = ctx.wrap_socket(sock, server_hostname=u.hostname)
+        conn.request("POST", (u.path or "/") + ("?" + u.query if u.query else ""), body=body,
+                     headers={"content-type": "application/json", "user-agent": "Sotto-webhook"})
+        status = conn.getresponse().status
+    finally:
+        conn.close(); sock.close()
+    if not 200 <= status < 300: raise RuntimeError(f"webhook answered {status}")
 
 # Expired invoices stay watched for a while: a payment that lands late is still the merchant's money and must show up.
 WATCHED = "(status IN ('open','seen','underpaid') OR (status = 'expired' AND expires > ?))"

@@ -75,6 +75,7 @@ Settings (environment): `ZC_NETWORK` (`test`|`main`), `ZC_LWD` (light-wallet ope
 
 Invoice status: `open` -> `seen` (in a block) -> `paid` (confirmed), or `underpaid` / `expired`.
 Webhook (on `paid`): `POST {event: "invoice.paid", invoice, order_ref, amount_zat, received_zat, txid, confirmations, network}`.
+It goes only to an https endpoint on a public address, and redirects are not followed: the endpoint must answer itself.
 
 ## License
 
