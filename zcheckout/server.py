@@ -73,11 +73,12 @@ class H(BaseHTTPRequestHandler):
         except Exception: return self.send(400, {"error": "bad json"})
         if p == "/api/merchants":
             # every merchant is a wallet this server syncs: a public demo caps the total and the rate per visitor
-            ip = self.headers.get("cf-connecting-ip") or self.client_address[0]
+            # the visitor: Cloudflare sets CF-Connecting-IP, nginx sets X-Real-IP (and clears CF-Connecting-IP)
+            ip = self.headers.get("cf-connecting-ip") or self.headers.get("x-real-ip") or self.client_address[0]
             now = time.time(); SIGNUPS[ip] = [t for t in SIGNUPS.get(ip, []) if now - t < 3600]
             if len(SIGNUPS[ip]) >= config.SIGNUPS_PER_IP_HOUR: return self.send(429, {"error": "too many sign-ups, try again later"})
             if (db.q("SELECT COUNT(*) AS n FROM merchants", one=True)["n"]) >= config.MAX_MERCHANTS:
-                return self.send(503, {"error": "the demo is full"})
+                return self.send(503, {"error": "sign-ups are full for now, please try again later"})
             SIGNUPS[ip].append(now)
             name = str(b.get("name") or "").strip()[:60]; ufvk = str(b.get("ufvk") or "").strip()
             hook = str(b.get("webhook") or "").strip()[:300] or None
