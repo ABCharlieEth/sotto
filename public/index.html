@@ -12,14 +12,14 @@
       <h1>Get paid in shielded ZEC with <span class="hl">a single link</span>.</h1>
       <p class="lede">Create an invoice, share the link or QR. Your customer pays from any Zcash wallet. You see it arrive, privately, without giving anyone your keys.</p>
       <ul class="points">
-        <li><b>Non-custodial.</b> Funds go straight to your own wallet. We only hold a viewing key, which can see incoming payments but can never spend them.</li>
+        <li><b>Non-custodial.</b> Funds go straight to your own wallet. We only hold a viewing key, which can never spend. It does show that account's payments in and out, so use a separate wallet or account just for Sotto.</li>
         <li><b>Private by default.</b> Shielded payments: amounts and parties stay encrypted on chain. Each invoice gets its own address and memo.</li>
         <li><b>Built for shops.</b> Live payment page, confirmation tracking, and a webhook to your store when an order is paid.</li>
       </ul>
     </div>
     <article class="card">
       <h2>Start accepting ZEC</h2>
-      <p class="muted">Paste your wallet's unified full viewing key. It starts with <span class="mono" id="pfx">uview1</span>.</p>
+      <p class="muted">Paste the unified full viewing key of the wallet account that will receive payments (ideally one kept just for Sotto). It starts with <span class="mono" id="pfx">uview1</span>.</p>
       <form id="signup">
         <label for="name">Shop name</label><input id="name" required maxlength="60" placeholder="Corner Coffee">
         <label for="ufvk">Unified full viewing key</label><textarea id="ufvk" required spellcheck="false" placeholder="uview1..."></textarea>

@@ -13,7 +13,7 @@ is not this project.
 
 Accept private Zcash payments with a link.
 
-A merchant shares a **unified full viewing key** (it can see incoming payments, never spend them). Each invoice gets
+A merchant shares a **unified full viewing key** (it can never spend, but it shows that account's payments in and out, so use a wallet account kept just for Sotto). Each invoice gets
 its own diversified shielded address and a memo, encoded as a [ZIP 321](https://zips.z.cash/zip-0321) payment URI and
 QR code. The customer pays from any Zcash wallet; the server syncs the merchant's view-only wallet, matches the payment
 to the invoice, tracks confirmations and calls the merchant's webhook.

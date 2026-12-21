@@ -93,7 +93,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "viewing key rejected: " + str(e)[:200]})
             db.x("INSERT INTO merchants VALUES (?,?,?,?,?,?)", (mid, name, hkey(key), addr, hook, int(time.time())))
             return self.send(201, {"merchant_id": mid, "api_key": key, "address": addr,
-                                   "note": "Keep the api_key: it is shown once. The viewing key can see incoming payments but cannot spend."})
+                                   "note": "Keep the api_key: it is shown once. The viewing key cannot spend, but it shows this account's payments in and out."})
         if p == "/api/invoices":
             m = self.merchant()
             if not m: return self.send(401, {"error": "api key"})
