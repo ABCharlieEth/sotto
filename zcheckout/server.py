@@ -5,7 +5,8 @@ from urllib.parse import urlparse
 from . import config, db, devtool, pulse, watcher, zip321
 
 PUBLIC = os.path.join(os.path.dirname(os.path.dirname(__file__)), "public")
-TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+         ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8"}
 ID = re.compile(r"^[A-Za-z0-9]{6,32}$")
 SIGNUPS = {}
 
@@ -30,9 +31,11 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, obj=None, raw=None, ctype="application/json"):
         body = raw if raw is not None else json.dumps(obj).encode()
         self.send_response(code)
-        self.send_header("content-type", ctype); self.send_header("cache-control", "no-store")
+        self.send_header("content-type", ctype); self.send_header("content-length", str(len(body)))
+        self.send_header("cache-control", "public, max-age=86400" if ctype.startswith("image/") else "no-store")
         self.send_header("x-content-type-options", "nosniff"); self.send_header("referrer-policy", "no-referrer")
-        self.end_headers(); self.wfile.write(body)
+        self.end_headers()
+        if self.command != "HEAD": self.wfile.write(body)
     def body(self):
         n = int(self.headers.get("content-length") or 0)
         if n > 20000: raise ValueError("too large")
@@ -65,7 +68,12 @@ class H(BaseHTTPRequestHandler):
         if p == "/": p = "/index.html"
         f = os.path.normpath(os.path.join(PUBLIC, p.lstrip("/")))
         if not f.startswith(PUBLIC) or not os.path.isfile(f): return self.send(404, {"error": "not found"})
-        with open(f, "rb") as fh: return self.send(200, raw=fh.read(), ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
+        with open(f, "rb") as fh: raw = fh.read()
+        # link previews need full addresses: pages write __ORIGIN__ where the public site address goes
+        if f.endswith(".html"): raw = raw.replace(b"__ORIGIN__", config.PUBLIC_URL.rstrip("/").encode())
+        return self.send(200, raw=raw, ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
+
+    do_HEAD = do_GET   # link preview bots often ask for the headers first
 
     def do_POST(self):
         p = urlparse(self.path).path

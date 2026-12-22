@@ -60,7 +60,10 @@ ZC_NETWORK=test ZC_DEVTOOL=/path/to/zcash-devtool/target/release/zcash-devtool p
 
 Settings (environment): `ZC_NETWORK` (`test`|`main`), `ZC_LWD` (light-wallet operator, default `zecrocks`),
 `ZC_PORT`, `ZC_DATA`, `ZC_CONFIRMATIONS` (default 2), `ZC_INVOICE_TTL` (seconds, default 3600), `ZC_POLL`,
-`ZC_PUBLIC_URL`, `ZC_PULSE_UPSTREAM` (another Sotto that refreshes Pulse), `ZC_NU7_TARGET`.
+`ZC_PUBLIC_URL` (the site's address, for invoice links and link previews), `ZC_PULSE_UPSTREAM` (another Sotto that refreshes Pulse), `ZC_NU7_TARGET`.
+
+Icons and link preview cards are drawn from `brand/cards.html`; rebuild them with `python3 brand/render.py` (needs Chrome).
+Every invoice shares one preview card, so the amount and label never show up in a chat preview.
 
 ## API
 

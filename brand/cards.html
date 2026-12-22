@@ -1,0 +1,55 @@
+<!doctype html>
+<!-- Source of the link preview cards (public/og/*.png) and app icons. Rebuild with: python3 brand/render.py
+     Open with ?card=home|pulse|pay (1200x630) or ?icon=plain|padded (square). -->
+<html lang="en"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;800&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{width:100%;height:100%;overflow:hidden}
+body{font-family:Outfit,sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+.home{--bg:#f4f2ec;--ink:#15161a;--ink2:#5b5c66;--coin:#e8a33d}
+.pulse{--bg:#121117;--ink:#f3efe6;--ink2:#a6a2b2;--coin:#e8a33d}
+.pay{--bg:#e8a33d;--ink:#1b1305;--ink2:#4a3408;--coin:#1b1305}
+.icon{--bg:#f4f2ec;--coin:#e8a33d}
+svg.art{position:absolute;inset:0;width:100%;height:100%}
+.brand{position:absolute;left:72px;top:60px;display:flex;align-items:center;gap:18px;font-weight:300;font-size:50px;line-height:1}
+.brand svg{width:56px;height:56px}
+h1{position:absolute;left:72px;bottom:204px;font-weight:800;font-size:82px;line-height:1.02;letter-spacing:-.028em;white-space:pre}
+p{position:absolute;left:72px;top:456px;font-size:32px;line-height:1.32;color:var(--ink2);white-space:pre}
+</style></head><body>
+<script>
+const q = new URLSearchParams(location.search), card = q.get("card"), icon = q.get("icon");
+const TEXT = {
+  home: ["Get paid in\nshielded ZEC\nwith a link.", "Non-custodial and open source.\nThe money goes straight to your wallet."],
+  pulse: ["The Zcash\nnetwork, live.", "Shielded share, value pools,\nmining and blocks."],
+  pay: ["You have a\nprivate invoice.", "Open the link to see the amount\nand pay in shielded ZEC."],
+};
+// the mark: a ring whose lower part is filled, up to a level just under the middle
+const mark = (w) => `<svg viewBox="0 0 64 64"><clipPath id="m"><rect y="34" width="64" height="30"/></clipPath><circle cx="32" cy="32" r="28" fill="none" stroke="var(--coin)" stroke-width="${w}"/><circle cx="32" cy="32" r="28" fill="var(--coin)" clip-path="url(#m)"/></svg>`;
+if (icon) {
+  document.body.className = "icon";
+  const s = icon === "padded" ? 56 : 68;
+  document.body.innerHTML = `<div style="position:absolute;inset:0;display:grid;place-items:center"><div style="width:${s}%;height:${s}%">${mark(5)}</div></div>`;
+} else {
+  document.body.className = card;
+  const cx = 910, cy = 318, r = 205, level = 334, sw = 26;
+  let fill;
+  if (card === "pulse") {
+    fill = `<path d="M0 ${level}H${cx - 118}l22 -40 26 40h20l34 -148 44 226 32 -112 18 34H1200V700H0Z" fill="var(--coin)"/>`;
+  } else if (card === "pay") {
+    // QR-like modules thin out above the level
+    const n = 24, inner = r - sw / 2 - 8; let seed = 11, d = "";
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let row = 0; row < 6; row++) for (let x = cx - 240; x < cx + 240; x += n) {
+      const y = level - (row + 1) * n, far = Math.hypot(Math.max(Math.abs(x - cx), Math.abs(x + n - cx)), y - cy);
+      if (rnd() < [.68, .52, .4, .3, .2, .12][row] && far < inner) d += `M${x} ${y}h${n + .5}v${n + .5}h-${n + .5}z`;   // clear of the ring
+    }
+    fill = `<path d="${d}M0 ${level}H1200V700H0Z" fill="var(--coin)"/>`;
+  } else fill = `<rect y="${level}" width="1200" height="300" fill="var(--coin)"/>`;
+  document.body.innerHTML = `<svg class="art" viewBox="0 0 1200 630"><clipPath id="c"><circle cx="${cx}" cy="${cy}" r="${r}"/></clipPath>
+    <g clip-path="url(#c)">${fill}</g><circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--coin)" stroke-width="${sw}"/></svg>
+    <div class="brand">${mark(4)}<span>sotto</span></div><h1></h1><p></p>`;
+  document.querySelector("h1").textContent = TEXT[card][0];
+  document.querySelector("p").textContent = TEXT[card][1];
+}
+</script></body></html>

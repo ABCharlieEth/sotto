@@ -1,0 +1,3 @@
+# Invoice pages say noindex themselves. They are not blocked here, because some link preview bots obey this file.
+User-agent: *
+Disallow: /api/
