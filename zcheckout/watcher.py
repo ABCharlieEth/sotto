@@ -128,14 +128,25 @@ STATE = {"tip": None, "last": None, "error": None}
 BACKUP = {"at": 0}
 BACKUP_EVERY = 6 * 3600  # consistent sqlite copies in DATA/backup for the nightly file backup
 
+def scan_all():
+    """One pass over the merchants. One whose wallet fails is reported and skipped, so it cannot hold up the others."""
+    scanned = failed = 0; error = None
+    for m in db.q("SELECT * FROM merchants"):
+        try:
+            # only merchants with something to watch, to keep the light-wallet server load small
+            if not watched(m["id"]): continue
+            STATE["tip"] = scan_merchant(m); scanned += 1
+        except Exception as e:
+            failed += 1; error = error or str(e)[:300]
+            print(f"scan failed for merchant {m['id']}", flush=True); traceback.print_exc()
+    # every wallet failing is an outage: the time of the last good pass stays, and the health check sees it age
+    if scanned or not failed: STATE["last"] = int(time.time())
+    STATE["error"] = f"{failed} of {scanned + failed} merchants not scanned: {error}" if failed else None
+
 def loop():
     while True:
         try:
-            for m in db.q("SELECT * FROM merchants"):
-                # only merchants with something to watch, to keep the light-wallet server load small
-                if watched(m["id"]):
-                    STATE["tip"] = scan_merchant(m)
-            STATE["last"] = int(time.time()); STATE["error"] = None
+            scan_all()
             if time.time() - BACKUP["at"] > BACKUP_EVERY:
                 BACKUP["at"] = time.time()
                 try: db.backup()

@@ -1,5 +1,5 @@
 """The payment cases, run through the real matching code with a fake chain. Run: python3 -m unittest discover tests"""
-import json, os, sys, tempfile, time, unittest
+import contextlib, io, json, os, sys, tempfile, time, unittest
 
 TMP = tempfile.TemporaryDirectory()
 os.environ["ZC_DATA"] = TMP.name
@@ -128,6 +128,23 @@ class Payments(unittest.TestCase):
     def test_no_webhook_no_events(self):
         self.merchant("Q", webhook=None); self.invoice("A", mid="Q"); self.pay("t1", 100, "zc:A", height=90); self.scan("Q")
         self.check("A", "paid", 100); self.assertEqual(db.q("SELECT * FROM webhook_events"), [])
+
+    def broken_wallets(self, *broken):
+        def sync(mid):
+            if mid in broken: raise RuntimeError("wallet is broken")
+        devtool.sync = sync
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()): watcher.scan_all()
+
+    def test_one_broken_wallet_does_not_stop_the_others(self):
+        self.merchant("N"); self.invoice("A"); self.invoice("B", mid="N"); self.pay("t1", 100, "zc:B", height=90)
+        watcher.STATE["last"] = None; self.broken_wallets("M")
+        self.check("B", "paid", 100); self.assertIsNotNone(watcher.STATE["last"])
+        self.assertEqual(watcher.STATE["error"], "1 of 2 merchants not scanned: wallet is broken")
+        self.broken_wallets(); self.assertIsNone(watcher.STATE["error"])
+
+    def test_every_wallet_broken_is_an_outage(self):
+        self.invoice("A"); watcher.STATE["last"] = 1; self.broken_wallets("M")
+        self.assertEqual(watcher.STATE["last"], 1); self.assertIn("1 of 1", watcher.STATE["error"])
 
 if __name__ == "__main__":
     unittest.main()
