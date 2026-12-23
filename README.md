@@ -59,7 +59,7 @@ ZC_NETWORK=test ZC_DEVTOOL=/path/to/zcash-devtool/target/release/zcash-devtool p
 ```
 
 Settings (environment): `ZC_NETWORK` (`test`|`main`), `ZC_LWD` (light-wallet operator, default `zecrocks`),
-`ZC_PORT`, `ZC_DATA`, `ZC_CONFIRMATIONS` (default 2), `ZC_INVOICE_TTL` (seconds, default 3600), `ZC_POLL`,
+`ZC_PORT`, `ZC_DATA`, `ZC_CONFIRMATIONS` (default 2), `ZC_INVOICE_TTL` (seconds, default 3600), `ZC_LATE_WINDOW` (seconds, default 7 days), `ZC_POLL`,
 `ZC_PUBLIC_URL` (the site's address, for invoice links and link previews), `ZC_PULSE_UPSTREAM` (another Sotto that refreshes Pulse), `ZC_NU7_TARGET`.
 
 Icons and link preview cards are drawn from `brand/cards.html`; rebuild them with `python3 brand/render.py` (needs Chrome).
@@ -77,8 +77,36 @@ Every invoice shares one preview card, so the amount and label never show up in 
 | GET | `/api/pulse` | none | the Pulse dashboard data (mainnet) |
 
 Invoice status: `open` -> `seen` (in a block) -> `paid` (confirmed), or `underpaid` / `expired`.
-Webhook (on `paid`): `POST {event: "invoice.paid", invoice, order_ref, amount_zat, received_zat, txid, confirmations, network}`.
-It goes only to an https endpoint on a public address, and redirects are not followed: the endpoint must answer itself.
+
+### Payment cases
+
+| Case | What Sotto does |
+|---|---|
+| Partial payment | `underpaid`, with the amount received so far; a top-up completes it |
+| Overpayment | `paid`; `received_zat` is higher than `amount_zat`, there is no separate status |
+| Memo reused on a second invoice | each output counts once, for the invoice the memo names, and only among that merchant's own invoices; the amount always comes from the chain. A memo that disagrees with the address is not flagged |
+| Payment after expiry | credited for 7 days (`ZC_LATE_WINDOW`), not flagged as late |
+| Reorg | every scan works the invoice out again from the blocks: a payment that lost its block is taken back, and one that moved to a later block goes back to `seen`. Paid invoices are checked until the payment is 100 blocks deep |
+| Second payment on a paid invoice | it reaches the merchant's wallet, but Sotto does not record it |
+
+### Webhooks
+
+`POST {id, event, invoice, order_ref, status, amount_zat, received_zat, txid, confirmations, network}`
+
+- `invoice.paid`: the invoice is paid.
+- `invoice.reverted`: a reorg took back a payment already reported as paid; `status` says where the invoice stands now.
+  If the payment confirms again, another `invoice.paid` follows.
+
+Any 2xx answer counts as delivered. Anything else is retried for 3 days, with pauses that grow to an hour. An event can
+arrive twice, always with the same `id`, so skip an `id` you have already handled. One invoice's events are sent in order.
+Webhooks are not signed: read the invoice back from `/api/invoices/<id>` before shipping. They go only to an https
+endpoint on a public address, and redirects are not followed: the endpoint must answer itself.
+
+## Tests
+
+```sh
+python3 -m unittest discover tests
+```
 
 ## License
 

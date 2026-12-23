@@ -49,7 +49,7 @@ async function tick() {
       $("memo").textContent = i.memo + " "; $("memo").appendChild(copyBtn(i.memo)); drawn = true;
     }
     $("exp").textContent = i.status === "paid" ? "Paid " + new Date(i.paid_at * 1000).toLocaleString() : new Date(i.expires * 1000).toLocaleTimeString();
-    if (i.txid) { $("txrow").hidden = false; $("tx").textContent = i.txid.slice(0, 18) + "..."; }
+    $("txrow").hidden = !i.txid; if (i.txid) $("tx").textContent = i.txid.slice(0, 18) + "...";
     const done = i.status === "paid" || i.status === "expired";
     $("qr").style.opacity = done ? .25 : 1; $("wallet").hidden = done;
     if (!done) setTimeout(tick, 5000);

@@ -11,9 +11,14 @@ CREATE TABLE IF NOT EXISTS invoices (
   amount_zat INTEGER NOT NULL, address TEXT NOT NULL, memo TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',          -- open, seen, paid, expired, underpaid
   received_zat INTEGER NOT NULL DEFAULT 0, txid TEXT, mined_height INTEGER, confirmations INTEGER DEFAULT 0,
-  created INTEGER NOT NULL, expires INTEGER NOT NULL, paid_at INTEGER, webhook_sent INTEGER DEFAULT 0);
+  created INTEGER NOT NULL, expires INTEGER NOT NULL, paid_at INTEGER);
 CREATE INDEX IF NOT EXISTS inv_merchant ON invoices(merchant_id, created);
 CREATE TABLE IF NOT EXISTS seen_outputs (txid TEXT, pool INTEGER, idx INTEGER, invoice_id TEXT, PRIMARY KEY (txid, pool, idx));
+CREATE INDEX IF NOT EXISTS seen_invoice ON seen_outputs(invoice_id);
+-- one row per webhook call owed to a merchant, written together with the status change it reports
+CREATE TABLE IF NOT EXISTS webhook_events (
+  invoice_id TEXT NOT NULL REFERENCES invoices(id), n INTEGER NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, delivered INTEGER, PRIMARY KEY (invoice_id, n));
 """
 
 def conn():
@@ -38,6 +43,12 @@ def q(sql, args=(), one=False):
 def x(sql, args=()):
     with _lock:
         c = db(); c.execute(sql, args); c.commit()
+
+def together(statements):
+    """Runs [(sql, args), ...] as one transaction: all of them, or none."""
+    with _lock:
+        with db() as c:
+            for sql, args in statements: c.execute(sql, args)
 
 
 def backup():
