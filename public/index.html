@@ -35,8 +35,8 @@
           <div><dt>Type</dt><dd>A full viewing key, not an incoming-only one. It can never spend, but it shows payments in and out.</dd></div>
           <div><dt>Covers</dt><dd>The whole wallet account it comes from, so use an account kept just for Sotto.</dd></div>
           <div><dt>History</dt><dd>We scan from about 100 blocks (two hours) before you sign up. The key itself could show older payments too.</dd></div>
-          <div><dt>Kept</dt><dd>Your key, your invoices and the payment details it decrypts, memos included. Nothing is deleted automatically, and backups hold copies.</dd></div>
-          <div><dt>Leaving</dt><dd>A viewing key cannot be revoked. To stop or change keys, move to a new wallet account and set up again with its key. There is no delete button yet.</dd></div>
+          <div><dt>Kept</dt><dd>Your key, your invoices and the payment details it decrypts, memos included, until you delete them. Backups hold older copies for up to 7 months.</dd></div>
+          <div><dt>Leaving</dt><dd>Delete it all from your dashboard, any time. A viewing key cannot be revoked, so to change keys, move to a new wallet account and set up again.</dd></div>
         </dl>
         <label for="name">Shop name</label><input id="name" required maxlength="60" placeholder="Corner Coffee">
         <label for="ufvk">Unified full viewing key</label><textarea id="ufvk" required spellcheck="false" placeholder="uview1..."></textarea>
@@ -48,6 +48,7 @@
         <p class="note"><b>Your checkout is ready.</b> Save this API key now; it is shown only once.</p>
         <label>API key</label><div class="secret"><code class="mono" id="key"></code></div>
         <label>Receiving address</label><p class="mono" id="addr"></p>
+        <p class="muted" id="hooked" style="margin-top:14px" hidden>Your webhook signing secret is in the dashboard, under Settings.</p>
         <a class="btn primary wide" href="/merchant">Open my dashboard</a>
       </div>
     </article>
@@ -63,7 +64,7 @@ $("signup").onsubmit = async e => {
     const r = await api("/api/merchants", { method: "POST", body: JSON.stringify({ name: $("name").value, ufvk: $("ufvk").value.trim(), webhook: $("hook").value.trim() }) });
     try { localStorage.setItem("zc_key", r.api_key); } catch (_) {}
     $("key").textContent = r.api_key; $("key").parentNode.appendChild(copyBtn(r.api_key));
-    $("addr").textContent = r.address; $("signup").hidden = true; $("done").hidden = false;
+    $("addr").textContent = r.address; $("hooked").hidden = !r.webhook_secret; $("signup").hidden = true; $("done").hidden = false;
   } catch (x) { $("err").textContent = x.message; }
   finally { $("go").disabled = false; $("go").textContent = "Create my checkout"; }
 };

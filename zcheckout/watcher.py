@@ -1,6 +1,6 @@
 """Syncs each merchant's view-only wallet and matches received outputs to open invoices.
 Match order: the invoice's own memo ("zc:<id>"), then the invoice's own diversified address."""
-import http.client, ipaddress, json, socket, ssl, threading, time, traceback
+import hashlib, hmac, http.client, ipaddress, json, os, shutil, socket, ssl, threading, time, traceback
 from urllib.parse import urlsplit
 from . import config, db, devtool
 
@@ -17,7 +17,7 @@ def _public_address(host, port):
     if not found: raise ValueError("webhook host does not resolve")
     return found[0]
 
-def _post(url, body, timeout=10):
+def _post(url, body, headers, timeout=10):
     """POST JSON to an https URL on a public address. Redirects are not followed: the endpoint must answer itself."""
     u = urlsplit(url)
     if u.scheme != "https" or not u.hostname: raise ValueError("webhook must be an https URL")
@@ -28,7 +28,7 @@ def _post(url, body, timeout=10):
     try:
         conn.sock = ctx.wrap_socket(sock, server_hostname=u.hostname)
         conn.request("POST", (u.path or "/") + ("?" + u.query if u.query else ""), body=body,
-                     headers={"content-type": "application/json", "user-agent": "Sotto-webhook"})
+                     headers={"content-type": "application/json", "user-agent": "Sotto-webhook", **headers})
         status = conn.getresponse().status
     finally:
         conn.close(); sock.close()
@@ -97,22 +97,28 @@ def _update(m, inv, outs, tip):
                            "invoice": inv["id"], "order_ref": inv["order_ref"], "status": status,
                            "amount_zat": inv["amount_zat"], "received_zat": received, "txid": txid,
                            "confirmations": conf, "network": config.NETWORK})
-        todo.append(("INSERT INTO webhook_events (invoice_id, n, body, created) VALUES (?,?,?,?)", (inv["id"], n, body, now)))
+        # from the invoice row, so nothing is written when the merchant was deleted during this scan
+        todo.append(("INSERT INTO webhook_events (invoice_id, n, body, created) SELECT id, ?, ?, ? FROM invoices WHERE id=?", (n, body, now, inv["id"])))
     db.together(todo)
 
 WEBHOOK_GIVE_UP = 3 * 24 * 3600   # seconds an event is retried, with growing pauses up to an hour
 
+def signature(secret, body, at):
+    """The Sotto-Signature header: when it was sent, and an HMAC-SHA256 of "<time>.<body>" with the merchant's secret."""
+    return f"t={at},v1=" + hmac.new(secret.encode(), f"{at}.".encode() + body, hashlib.sha256).hexdigest()
+
 def deliver_webhooks():
     """Sends the events that are due. An invoice's events go in order: a later one waits for the one before it."""
     now = int(time.time()); since = now - WEBHOOK_GIVE_UP
-    due = db.q("""SELECT e.*, m.webhook FROM webhook_events e JOIN invoices i ON i.id = e.invoice_id JOIN merchants m ON m.id = i.merchant_id
+    due = db.q("""SELECT e.*, m.webhook, m.webhook_secret FROM webhook_events e JOIN invoices i ON i.id = e.invoice_id JOIN merchants m ON m.id = i.merchant_id
                    WHERE e.delivered IS NULL AND e.next_try <= ? AND e.created > ? AND NOT EXISTS (
                      SELECT 1 FROM webhook_events p WHERE p.invoice_id = e.invoice_id AND p.n < e.n AND p.delivered IS NULL AND p.created > ?)
                    ORDER BY e.next_try""", (now, since, since))
     for e in due:
         where = (e["invoice_id"], e["n"])
         try:
-            _post(e["webhook"], e["body"].encode())
+            body = e["body"].encode()
+            _post(e["webhook"], body, {"sotto-signature": signature(e["webhook_secret"], body, int(time.time()))})
             db.x("UPDATE webhook_events SET delivered=?, attempts=attempts+1 WHERE invoice_id=? AND n=?", (int(time.time()), *where))
         except Exception:
             pause = min(3600, 15 * 2 ** min(e["attempts"], 8))
@@ -123,6 +129,27 @@ def webhook_loop():
         try: deliver_webhooks()
         except Exception: traceback.print_exc()
         time.sleep(5)
+
+def delete_merchant(mid):
+    """Forgets a merchant. The rows go now, all together. The wallet files go in the watcher's next pass: only the watcher
+    knows that no sync is writing to them."""
+    theirs = "(SELECT id FROM invoices WHERE merchant_id=?)"
+    db.together([("DELETE FROM seen_outputs WHERE invoice_id IN " + theirs, (mid,)),
+                 ("DELETE FROM webhook_events WHERE invoice_id IN " + theirs, (mid,)),
+                 ("DELETE FROM invoices WHERE merchant_id=?", (mid,)),
+                 ("DELETE FROM merchants WHERE id=?", (mid,)),
+                 ("INSERT OR IGNORE INTO wallet_removals VALUES (?)", (mid,))])
+
+def remove_wallets():
+    gone = db.q("SELECT merchant_id FROM wallet_removals")
+    if not gone: return
+    for r in gone:
+        path = devtool.wallet_dir(r["merchant_id"])
+        if os.path.isdir(path): shutil.rmtree(path)
+        db.x("DELETE FROM wallet_removals WHERE merchant_id=?", (r["merchant_id"],))
+    # a scan that was running when the merchant left can have noted a payment after the rows were gone
+    db.x("DELETE FROM seen_outputs WHERE invoice_id NOT IN (SELECT id FROM invoices)")
+    db.empty_wal(); BACKUP["at"] = 0   # and a fresh copy in DATA/backup, without them
 
 STATE = {"tip": None, "last": None, "error": None}
 BACKUP = {"at": 0}
@@ -146,6 +173,7 @@ def scan_all():
 def loop():
     while True:
         try:
+            remove_wallets()
             scan_all()
             if time.time() - BACKUP["at"] > BACKUP_EVERY:
                 BACKUP["at"] = time.time()

@@ -39,6 +39,22 @@
         <div id="made" hidden><p class="note"><b>Invoice ready.</b></p><label>Payment link</label><p class="mono" id="link"></p><a class="btn primary wide" id="open" target="_blank" rel="noopener">Open payment page</a></div>
       </article>
     </div>
+    <article class="card settings">
+      <h2>Settings</h2>
+      <div id="hookbox" hidden>
+        <label>Webhook URL</label><p class="mono" id="hookurl"></p>
+        <label>Webhook signing secret</label><div class="secret"><code class="mono" id="sec">Hidden</code><button class="copy" type="button" id="reveal">Show</button></div>
+        <p class="muted">Every webhook is signed with it. <a href="https://github.com/ABCharlieEth/sotto#webhooks">How to check a signature</a></p>
+      </div>
+      <details>
+        <summary>Delete this checkout</summary>
+        <p class="muted">This removes your viewing key, your invoices and every payment detail from Sotto, and it cannot be undone. Payment links stop working. Money already sent stays in your wallet. Backups hold older copies for up to 7 months.</p>
+        <form id="del">
+          <label for="delname">Type the shop name to confirm</label><input id="delname" autocomplete="off" required>
+          <button class="btn danger wide" id="delgo">Delete everything</button><p class="err" id="derr" role="alert"></p>
+        </form>
+      </details>
+    </article>
   </section>
 </main>
 <footer class="foot">Open source on <a href="https://github.com/ABCharlieEth/sotto">GitHub</a>. Contact: <a href="https://x.com/ABCharlieEth">@ABCharlieEth</a> on X.</footer>
@@ -50,6 +66,7 @@ async function load() {
   try {
     const r = await api("/api/invoices", { headers: auth() });
     $("login").hidden = true; $("dash").hidden = false; $("shop").textContent = r.merchant.name;
+    $("hookbox").hidden = !r.merchant.webhook; $("hookurl").textContent = r.merchant.webhook || "";
     $("empty").hidden = r.invoices.length > 0;
     $("rows").innerHTML = r.invoices.map(i => `<tr><td><a href="/pay/${esc(i.id)}" target="_blank" rel="noopener">${esc(i.label || i.id)}</a>${i.order_ref ? `<br><span class="muted">${esc(i.order_ref)}</span>` : ""}</td><td>${esc(i.amount)} ${esc(i.ticker)}</td><td><span class="pill ${esc(i.status)}">${esc(i.status)}</span></td><td>${new Date(i.created * 1000).toLocaleString()}</td></tr>`).join("");
     document.querySelectorAll(".tick").forEach(t => t.textContent = (r.invoices[0] || {}).ticker || t.textContent);
@@ -62,6 +79,20 @@ $("new").onsubmit = async e => {
     const i = await api("/api/invoices", { method: "POST", headers: auth(), body: JSON.stringify({ amount: $("amt").value.trim(), label: $("lbl").value, order_ref: $("ref").value }) });
     const url = location.origin + "/pay/" + i.id; $("link").textContent = url; $("open").href = url; $("made").hidden = false; load();
   } catch (x) { $("nerr").textContent = x.message; } finally { $("mk").disabled = false; }
+};
+$("reveal").onclick = async () => {
+  try { const m = await api("/api/merchant", { headers: auth() }); $("sec").textContent = m.webhook_secret; $("reveal").replaceWith(copyBtn(m.webhook_secret)); }
+  catch (x) { $("sec").textContent = x.message; }
+};
+$("del").onsubmit = async e => {
+  e.preventDefault(); $("derr").textContent = "";
+  if ($("delname").value.trim() !== $("shop").textContent.trim()) { $("derr").textContent = "That is not the shop name."; return; }
+  $("delgo").disabled = true;
+  try {
+    await api("/api/merchant", { method: "DELETE", headers: auth() });
+    KEY = ""; try { localStorage.removeItem("zc_key"); } catch (_) {}
+    $("dash").hidden = true; $("login").hidden = false; $("k").value = ""; $("lerr").textContent = "Your checkout is deleted.";
+  } catch (x) { $("derr").textContent = x.message; } finally { $("delgo").disabled = false; }
 };
 load(); setInterval(() => { if (!$("dash").hidden) load(); }, 10000);
 </script>

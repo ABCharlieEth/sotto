@@ -61,6 +61,10 @@ class H(BaseHTTPRequestHandler):
             rows = db.q("SELECT * FROM invoices WHERE merchant_id=? ORDER BY created DESC LIMIT 200", (m["id"],))
             return self.send(200, {"merchant": {"id": m["id"], "name": m["name"], "webhook": m["webhook"]},
                                    "invoices": [invoice_view(r) for r in rows]})
+        if p == "/api/merchant":
+            m = self.merchant()
+            if not m: return self.send(401, {"error": "api key"})
+            return self.send(200, {k: m[k] for k in ("id", "name", "address", "webhook", "webhook_secret", "created")})
         # static: /pay/<id> and /merchant are single pages
         if p.startswith("/pay/"): p = "/pay.html"
         if p == "/merchant": p = "/merchant.html"
@@ -74,6 +78,13 @@ class H(BaseHTTPRequestHandler):
         return self.send(200, raw=raw, ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
 
     do_HEAD = do_GET   # link preview bots often ask for the headers first
+
+    def do_DELETE(self):
+        if urlparse(self.path).path != "/api/merchant": return self.send(404, {"error": "not found"})
+        m = self.merchant()
+        if not m: return self.send(401, {"error": "api key"})
+        watcher.delete_merchant(m["id"])
+        return self.send(200, {"deleted": m["id"], "note": "The API key and invoices are gone. The wallet files, viewing key included, go within minutes."})
 
     def do_POST(self):
         p = urlparse(self.path).path
@@ -99,8 +110,10 @@ class H(BaseHTTPRequestHandler):
                 addr = devtool.first_address(mid)
             except Exception as e:
                 return self.send(400, {"error": "viewing key rejected: " + str(e)[:200]})
-            db.x("INSERT INTO merchants VALUES (?,?,?,?,?,?)", (mid, name, hkey(key), addr, hook, int(time.time())))
-            return self.send(201, {"merchant_id": mid, "api_key": key, "address": addr,
+            secret = db.new_webhook_secret()
+            db.x("INSERT INTO merchants (id, name, key_hash, address, webhook, created, webhook_secret) VALUES (?,?,?,?,?,?,?)",
+                 (mid, name, hkey(key), addr, hook, int(time.time()), secret))
+            return self.send(201, {"merchant_id": mid, "api_key": key, "address": addr, "webhook_secret": secret if hook else None,
                                    "note": "Keep the api_key: it is shown once. The viewing key cannot spend, but it shows this account's payments in and out."})
         if p == "/api/invoices":
             m = self.merchant()

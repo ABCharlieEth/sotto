@@ -1,11 +1,11 @@
-import os, sqlite3, threading
+import os, secrets, sqlite3, threading
 from . import config
 
 _lock = threading.Lock()
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS merchants (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL, address TEXT NOT NULL,
-  webhook TEXT, created INTEGER NOT NULL);
+  webhook TEXT, created INTEGER NOT NULL, webhook_secret TEXT);
 CREATE TABLE IF NOT EXISTS invoices (
   id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL REFERENCES merchants(id), label TEXT, order_ref TEXT,
   amount_zat INTEGER NOT NULL, address TEXT NOT NULL, memo TEXT NOT NULL,
@@ -19,6 +19,8 @@ CREATE INDEX IF NOT EXISTS seen_invoice ON seen_outputs(invoice_id);
 CREATE TABLE IF NOT EXISTS webhook_events (
   invoice_id TEXT NOT NULL REFERENCES invoices(id), n INTEGER NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, delivered INTEGER, PRIMARY KEY (invoice_id, n));
+-- wallets of deleted merchants, until the watcher has removed their files
+CREATE TABLE IF NOT EXISTS wallet_removals (merchant_id TEXT PRIMARY KEY);
 """
 
 def conn():
@@ -26,13 +28,24 @@ def conn():
     c = sqlite3.connect(os.path.join(config.DATA, "app.sqlite"), timeout=10, check_same_thread=False)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA secure_delete=ON")   # a deleted row is overwritten in the file, not only unlinked
     return c
+
+def new_webhook_secret(): return "zcw_" + secrets.token_urlsafe(32)
+
+def _upgrade(c):
+    """Databases from before webhooks were signed: add the column, and give every merchant a secret."""
+    if "webhook_secret" not in {r["name"] for r in c.execute("PRAGMA table_info(merchants)")}:
+        c.execute("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT")
+    for r in c.execute("SELECT id FROM merchants WHERE webhook_secret IS NULL").fetchall():
+        c.execute("UPDATE merchants SET webhook_secret=? WHERE id=?", (new_webhook_secret(), r["id"]))
+    c.commit()
 
 _c = None
 def db():
     global _c
     if _c is None:
-        _c = conn(); _c.executescript(SCHEMA)
+        _c = conn(); _c.executescript(SCHEMA); _upgrade(_c)
     return _c
 
 def q(sql, args=(), one=False):
@@ -49,6 +62,10 @@ def together(statements):
     with _lock:
         with db() as c:
             for sql, args in statements: c.execute(sql, args)
+
+def empty_wal():
+    """Moves everything into the main file and empties the write-ahead log, where old copies of rows can linger."""
+    with _lock: db().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
 
 def backup():

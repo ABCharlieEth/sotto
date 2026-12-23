@@ -38,6 +38,10 @@ input:focus-visible,textarea:focus-visible,.btn:focus-visible{outline:2px solid 
 .scope{margin:0;display:grid;gap:8px;font-size:14px;line-height:1.45}
 .scope div{display:grid;grid-template-columns:62px 1fr;gap:10px;border-top:1px solid var(--line);padding-top:8px}
 .scope dt{font-weight:600}.scope dd{margin:0;color:var(--ink2)}
+.settings{max-width:460px;margin-top:32px}
+.settings details{margin-top:14px}.settings summary{cursor:pointer;font-weight:600;font-size:14px}.settings details p{margin-top:8px}
+.settings .secret+.muted{margin-top:8px}
+.btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
 /* pay page */
 .pay{max-width:460px;margin:24px auto 0}
 .amount{font-size:44px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}

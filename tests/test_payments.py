@@ -1,30 +1,31 @@
 """The payment cases, run through the real matching code with a fake chain. Run: python3 -m unittest discover tests"""
-import contextlib, io, json, os, sys, tempfile, time, unittest
+import contextlib, hashlib, hmac, http.client, io, json, os, sys, tempfile, threading, time, unittest
 
 TMP = tempfile.TemporaryDirectory()
 os.environ["ZC_DATA"] = TMP.name
 os.environ.pop("ZC_CONFIRMATIONS", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from zcheckout import db, devtool, watcher
+from zcheckout import db, devtool, server, watcher
 
 DAY = 86400
 
 class Payments(unittest.TestCase):
     def setUp(self):
-        for t in ("webhook_events", "seen_outputs", "invoices", "merchants"): db.x("DELETE FROM " + t)
-        self.chain, self.tip, self.calls, self.shop_up = {}, 100, [], True
+        for t in ("webhook_events", "seen_outputs", "invoices", "merchants", "wallet_removals"): db.x("DELETE FROM " + t)
+        self.chain, self.tip, self.calls, self.sent, self.shop_up = {}, 100, [], [], True
         devtool.sync = lambda m: None
         devtool.tip = lambda m: self.tip
         devtool.received = lambda m: [dict(o) for o in self.chain.values()]
         watcher._post = self.post
         self.merchant("M")
 
-    def post(self, url, body, timeout=10):
-        self.calls.append(json.loads(body))
+    def post(self, url, body, headers, timeout=10):
+        self.calls.append(json.loads(body)); self.sent.append((body, headers))
         if not self.shop_up: raise RuntimeError("webhook answered 500")
 
     def merchant(self, mid, webhook="https://shop.example/hook"):
-        db.x("INSERT INTO merchants VALUES (?,?,?,?,?,?)", (mid, mid, "hash" + mid, "first", webhook, int(time.time())))
+        db.x("INSERT INTO merchants (id, name, key_hash, address, webhook, created, webhook_secret) VALUES (?,?,?,?,?,?,?)",
+             (mid, mid, server.hkey("key-" + mid), "first", webhook, int(time.time()), "secret-" + mid))
 
     def invoice(self, iid, amount=100, expires_in=3600, mid="M"):
         now = int(time.time())
@@ -145,6 +146,57 @@ class Payments(unittest.TestCase):
     def test_every_wallet_broken_is_an_outage(self):
         self.invoice("A"); watcher.STATE["last"] = 1; self.broken_wallets("M")
         self.assertEqual(watcher.STATE["last"], 1); self.assertIn("1 of 1", watcher.STATE["error"])
+
+    def test_webhook_signature(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.deliver()
+        body, headers = self.sent[0]
+        at, v1 = (p.split("=", 1)[1] for p in headers["sotto-signature"].split(","))
+        self.assertEqual(v1, hmac.new(b"secret-M", at.encode() + b"." + body, hashlib.sha256).hexdigest())
+        self.assertLess(abs(time.time() - int(at)), 5)
+
+    def ask(self, method, path, key):
+        s = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H); threading.Thread(target=s.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection(*s.server_address, timeout=5)
+            c.request(method, path, headers={"authorization": "Bearer " + key}); r = c.getresponse()
+            return r.status, json.loads(r.read())
+        finally: c.close(); s.shutdown(); s.server_close()
+
+    def wallet(self, mid):
+        d = devtool.wallet_dir(mid); os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "data.sqlite"), "w") as f: f.write("decrypted")
+        return d
+
+    def rows(self): return {t: len(db.q("SELECT * FROM " + t)) for t in ("merchants", "invoices", "seen_outputs", "webhook_events", "wallet_removals")}
+
+    def test_delete_merchant(self):
+        mine, theirs = self.wallet("M"), self.wallet("N"); self.merchant("N")
+        for iid, mid in (("SECRETORDER", "M"), ("B", "N")):
+            self.invoice(iid, mid=mid); self.pay("t" + iid, 100, "zc:" + iid, height=90); self.scan(mid); self.chain.clear()
+        self.assertEqual(self.ask("DELETE", "/api/merchant", "wrong")[0], 401)
+        self.assertEqual(self.ask("DELETE", "/api/invoices", "key-M")[0], 404)
+        self.assertEqual(self.ask("DELETE", "/api/merchant", "key-M")[0], 200)
+        self.assertEqual(self.ask("GET", "/api/merchant", "key-M")[0], 401)
+        self.assertEqual(self.ask("GET", "/api/invoices/SECRETORDER", "")[0], 404)
+        watcher.remove_wallets()
+        self.assertFalse(os.path.exists(mine)); self.assertTrue(os.path.exists(theirs))
+        self.assertEqual(self.rows(), {"merchants": 1, "invoices": 1, "seen_outputs": 1, "webhook_events": 1, "wallet_removals": 0})
+        self.check("B", "paid", 100); self.assertEqual(self.ask("GET", "/api/merchant", "key-N")[1]["webhook_secret"], "secret-N")
+        for f in ("app.sqlite", "app.sqlite-wal"):   # overwritten in the files, not only unlinked
+            with open(os.path.join(TMP.name, f), "rb") as fh: self.assertNotIn(b"SECRETORDER", fh.read())
+
+    def test_delete_during_a_scan(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90)
+        update = watcher._update
+        def leaving(*a): watcher.delete_merchant("M"); update(*a)
+        watcher._update = leaving
+        try: self.scan()
+        finally: watcher._update = update
+        watcher.remove_wallets(); self.assertEqual(set(self.rows().values()), {0})
+
+    def test_old_database_gets_a_secret(self):
+        db.x("UPDATE merchants SET webhook_secret=NULL"); db._upgrade(db.db())
+        self.assertTrue(db.q("SELECT * FROM merchants", one=True)["webhook_secret"].startswith("zcw_"))
 
 if __name__ == "__main__":
     unittest.main()

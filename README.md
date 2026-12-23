@@ -70,6 +70,8 @@ Every invoice shares one preview card, so the amount and label never show up in 
 | Method | Path | Auth | |
 |---|---|---|---|
 | POST | `/api/merchants` | none | `{name, ufvk, webhook?}` returns `{merchant_id, api_key, address}` (key shown once) |
+| GET | `/api/merchant` | `Bearer <api_key>` | the merchant: name, webhook and `webhook_secret` |
+| DELETE | `/api/merchant` | `Bearer <api_key>` | deletes the merchant and everything kept about it (also a button in the dashboard) |
 | POST | `/api/invoices` | `Bearer <api_key>` | `{amount, label?, order_ref?}` returns the invoice with `uri` and `pay_url` |
 | GET | `/api/invoices` | `Bearer <api_key>` | the merchant's invoices |
 | GET | `/api/invoices/<id>` | none | public invoice status (for the payment page) |
@@ -99,8 +101,27 @@ Invoice status: `open` -> `seen` (in a block) -> `paid` (confirmed), or `underpa
 
 Any 2xx answer counts as delivered. Anything else is retried for 3 days, with pauses that grow to an hour. An event can
 arrive twice, always with the same `id`, so skip an `id` you have already handled. One invoice's events are sent in order.
-Webhooks are not signed: read the invoice back from `/api/invoices/<id>` before shipping. They go only to an https
-endpoint on a public address, and redirects are not followed: the endpoint must answer itself.
+They go only to an https endpoint on a public address, and redirects are not followed: the endpoint must answer itself.
+
+Every call is signed with the merchant's `webhook_secret` (returned at sign-up, and in the dashboard under Settings):
+`Sotto-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. Check it before you trust a call, and refuse
+an old one:
+
+```python
+import hashlib, hmac, time
+
+def from_sotto(secret, header, raw_body):   # raw_body: the bytes as received, before any JSON parsing
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    want = hmac.new(secret.encode(), parts["t"].encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, parts["v1"]) and abs(time.time() - int(parts["t"])) < 300
+```
+
+### Deleting
+
+Deleting a merchant removes its API key, invoices, matched payments and pending webhooks at once, and its wallet files
+(the viewing key and everything decrypted with it) in the watcher's next pass, usually within a minute. Deleted rows are
+overwritten in the database file, and the copy in `ZC_DATA/backup` is made again. Backups you take of `ZC_DATA` are
+yours to expire. A viewing key cannot be revoked, so anyone who kept a copy of it can still read that account.
 
 ## Tests
 
