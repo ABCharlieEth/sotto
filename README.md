@@ -36,7 +36,7 @@ on chain, it reveals nothing about the amount, the payer or the merchant, and th
 lockbox, transparent) and its history, the ZEC still in Sprout ahead of NU7, which pools mined the last day of blocks,
 and the network's pace.
 
-- Data: [zcashexplorer.app](https://mainnet.zcashexplorer.app) (`getblockchaininfo`: value pools, upgrades) and
+- Data: [zcashexplorer.app](https://mainnet.zcashexplorer.app) (`getblockchaininfo`: value pools, upgrades; [ZecBlock](https://zecblock.com) as backup) and
   [Blockchair](https://blockchair.com/zcash) (price, 24 h activity, per-block coinbase tags), fetched server-side and
   cached; a half-hourly snapshot builds the shielded-share history.
 - Mining pools are read from the tag each pool writes into the coinbase; untagged blocks are shown as untagged, never
