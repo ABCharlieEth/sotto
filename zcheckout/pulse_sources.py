@@ -1,5 +1,5 @@
 """Public data sources, fetched server-side and cached so viewers never hit the APIs directly.
-- zcashexplorer.app: getblockchaininfo (value pools, upgrades, chain height)
+- zcashexplorer.app: getblockchaininfo (value pools, upgrades, chain height); ZecBlock serves the same data when it is down
 - Blockchair: chain stats (price, 24 h activity, mempool, fees, nodes) and per-block guessed miner
 Blockchair's free tier allows ~1440 requests a day: stats every 5 min (288) and the 24 h miner sample every 30 min
 (12 pages x 48 = 576) stay well inside it."""
@@ -7,14 +7,19 @@ import json, time, urllib.request
 
 UA = {"user-agent": "sotto/0.1 (+https://github.com)"}
 EXPLORER = "https://mainnet.zcashexplorer.app/api/v1/blockchain-info"
+EXPLORER_BACKUP = "https://api.zecblock.com/v1/network/blockchain-info"   # same fields, inside "data"
 BC = "https://api.blockchair.com/zcash"
 
 def get(url, timeout=20):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
         return json.loads(r.read())
 
+def chain_info():
+    try: return get(EXPLORER)
+    except (OSError, ValueError): return get(EXPLORER_BACKUP)["data"]
+
 def chain():
-    d = get(EXPLORER)
+    d = chain_info()
     pools = {p["id"]: float(p.get("chainValue") or 0) for p in d.get("valuePools", [])}
     ups = sorted(({"name": v.get("name"), "height": v.get("activationheight"), "status": v.get("status")}
                   for v in (d.get("upgrades") or {}).values()), key=lambda u: u["height"] or 0)
