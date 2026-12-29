@@ -73,7 +73,9 @@ Every invoice shares one preview card, so the amount and label never show up in 
 | GET | `/api/merchant` | `Bearer <api_key>` | the merchant: name, webhook and `webhook_secret` |
 | DELETE | `/api/merchant` | `Bearer <api_key>` | deletes the merchant and everything kept about it (also a button in the dashboard) |
 | POST | `/api/invoices` | `Bearer <api_key>` | `{amount, label?, order_ref?}` returns the invoice with `uri` and `pay_url` |
-| GET | `/api/invoices` | `Bearer <api_key>` | the merchant's invoices |
+| GET | `/api/invoices` | `Bearer <api_key>` | the merchant's latest 200 invoices, and `total` |
+| GET | `/api/export` | `Bearer <api_key>` | every invoice and payment, as a CSV file |
+| GET | `/api/alerts` | `Bearer <api_key>` | payments an invoice did not need, and signs that the account is used for more than Sotto |
 | GET | `/api/invoices/<id>` | none | public invoice status (for the payment page) |
 | GET | `/api/health` | none | network, chain tip, last scan |
 | GET | `/api/pulse` | none | the Pulse dashboard data (mainnet) |
@@ -87,9 +89,9 @@ Invoice status: `open` -> `seen` (in a block) -> `paid` (confirmed), or `underpa
 | Partial payment | `underpaid`, with the amount received so far; a top-up completes it |
 | Overpayment | `paid`; `received_zat` is higher than `amount_zat`, there is no separate status |
 | Memo reused on a second invoice | each output counts once, for the invoice the memo names, and only among that merchant's own invoices; the amount always comes from the chain. A memo that disagrees with the address is not flagged |
-| Payment after expiry | credited for 7 days (`ZC_LATE_WINDOW`), not flagged as late |
+| Payment after expiry | credited for 7 days (`ZC_LATE_WINDOW`), not flagged. Later than that it is not credited, and shows as an alert |
 | Reorg | every scan works the invoice out again from the blocks: a payment that lost its block is taken back, and one that moved to a later block goes back to `seen`. Paid invoices are checked until the payment is 100 blocks deep |
-| Second payment on a paid invoice | it reaches the merchant's wallet, but Sotto does not record it |
+| Second payment on a paid invoice | it reaches the merchant's wallet and shows as an alert and in the export; the invoice itself does not change |
 
 ### Webhooks
 
@@ -115,6 +117,30 @@ def from_sotto(secret, header, raw_body):   # raw_body: the bytes as received, b
     want = hmac.new(secret.encode(), parts["t"].encode() + b"." + raw_body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(want, parts["v1"]) and abs(time.time() - int(parts["t"])) < 300
 ```
+
+### Export
+
+`GET /api/export`, or "Download history" in the dashboard, gives every invoice, oldest first, with one row per payment.
+An invoice without a payment has one row; one that was topped up has several, and its `invoice_amount` stands on the first
+row only, so both amount columns add up. `payment_note` marks extra and late payments. Times are UTC, amounts are in ZEC:
+Sotto does not know the price on the day. Text that a spreadsheet would run as a formula gets a leading `'`. Payments that
+belong to no invoice are left out. If the wallet cannot be read, the answer is a 503, never a file with payments missing.
+
+### Alerts
+
+`GET /api/alerts`, also shown in the dashboard. Everything is worked out from the invoices and the wallet when asked, and
+nothing extra is stored.
+
+- `invoice_payments`: payments on an invoice that did not need them. `extra`: it was already paid in full, so probably a
+  duplicate. `late`: it came after the late window.
+- `check_account`: true when the account looks used for more than Sotto, usually a main account connected by mistake. Two
+  signs: a payment came in at an address no invoice used, or more went out than the invoices had brought in by then.
+  Money going out is not a sign by itself, because moving the takings or refunding a customer looks the same.
+- `other_activity`: the counts and latest dates behind that. No amounts or transactions, since an API key may be shared
+  with a shop's systems and staff.
+
+A wallet is only synced while an invoice is being watched, so a quiet shop hears about a payment with its next invoice.
+`synced_to` is the time of the newest block read, or null while the wallet is catching up; alerts wait for that.
 
 ### Deleting
 

@@ -48,21 +48,53 @@ def memo_text(b):
     if not b or b[0] > 0xF4: return ""
     return bytes(b).rstrip(b"\x00").decode("utf-8", "replace")
 
-def received(merchant_id):
-    """Every non-change output received by the merchant's account: txid, pool, index, value, memo, address, height."""
+def _read(merchant_id, *queries):
+    """Rows from the merchant's wallet database, opened read-only: one list per query, all from the same moment."""
     path = os.path.join(wallet_dir(merchant_id), "data.sqlite")
-    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10, isolation_level=None)
     try:
-        cols = {r[1] for r in c.execute("PRAGMA table_info(v_tx_outputs)")}
-        addr = "to_address" if "to_address" in cols else "NULL"
-        rows = c.execute(f"""SELECT o.txid, o.output_pool, o.output_index, o.value, o.memo, {addr}, t.mined_height
-                              FROM v_tx_outputs o JOIN v_transactions t ON t.txid = o.txid
-                             WHERE o.to_account_uuid IS NOT NULL AND o.is_change = 0""").fetchall()
+        c.execute("BEGIN")
+        return [c.execute(q).fetchall() for q in queries]
     finally:
         c.close()
+
+def _txid(b): return bytes(b)[::-1].hex() if isinstance(b, (bytes, bytearray)) else str(b)
+
+def received(merchant_id):
+    """Every non-change output received by the merchant's account: txid, pool, index, value, memo, address, height, and
+    the time of its block."""
+    rows, = _read(merchant_id, """SELECT o.txid, o.output_pool, o.output_index, o.value, o.memo, o.to_address, t.mined_height, t.block_time
+                                    FROM v_tx_outputs o JOIN v_transactions t ON t.txid = o.txid
+                                   WHERE o.to_account_uuid IS NOT NULL AND o.is_change = 0""")
+    return [{"txid": _txid(txid), "pool": pool, "index": idx, "value": int(value), "memo": memo_text(memo or b""),
+             "address": addr, "height": h, "time": at} for txid, pool, idx, value, memo, addr, h, at in rows]
+
+def moved_out(merchant_id):
+    """Every mined transaction in which the account's own money left it: txid, value without the fee, height, time, and
+    "older" when that money was there before this wallet started looking.
+
+    The wallet links a spend to a note it knows. Notes from before its first block are unknown to it, so spending them
+    shows only as change that comes back (an output on the account's internal address, which has no address to report)
+    and as sent outputs recovered with the viewing key."""
+    txs, outputs = _read(merchant_id,
+        "SELECT txid, mined_height, block_time, account_balance_delta, fee_paid, spent_note_count FROM v_transactions WHERE mined_height IS NOT NULL",
+        """SELECT txid, value, to_account_uuid IS NULL,
+                  is_change OR from_account_uuid IS NOT NULL OR (to_address IS NULL AND output_pool <> 0) FROM v_tx_outputs""")
+    sent, ours = {}, set()
+    for txid, value, leaves, own in outputs:
+        if own: ours.add(txid)
+        if leaves: sent[txid] = sent.get(txid, 0) + int(value)
     out = []
-    for txid, pool, idx, value, memo, to_addr, h in rows:
-        out.append({"txid": bytes(txid)[::-1].hex() if isinstance(txid, (bytes, bytearray)) else str(txid),
-                    "pool": pool, "index": idx, "value": int(value), "memo": memo_text(memo or b""),
-                    "address": to_addr, "height": h})
+    for txid, h, at, delta, fee, spent in txs:
+        if not spent and txid not in ours: continue   # somebody else's payment to the account
+        value = max(sent.get(txid, 0), -int(delta) - int(fee or 0) if spent else 0)
+        if spent and value <= 0: continue             # money moved inside the account, only the fee left
+        out.append({"txid": _txid(txid), "value": value, "height": h, "time": at, "older": not spent})
     return out
+
+def synced_to(merchant_id):
+    """The time of the newest block this wallet has read, or None while blocks in between are still missing: until then
+    a spend can look like one of unknown money."""
+    gaps, newest = _read(merchant_id, "SELECT 1 FROM scan_queue WHERE priority > 10 LIMIT 1",   # 10: scanned
+                         "SELECT time FROM blocks ORDER BY height DESC LIMIT 1")
+    return newest[0][0] if newest and not gaps else None

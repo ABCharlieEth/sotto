@@ -21,12 +21,15 @@
     <button class="btn primary wide" id="enter">Open</button><p class="err" id="lerr" role="alert"></p>
   </section>
   <section id="dash" hidden>
+    <div id="alerts" role="status"></div>
     <div class="grid">
       <div>
         <p class="eyebrow" id="shop"></p>
-        <h1>Invoices</h1>
+        <div class="head"><h1>Invoices</h1><button class="copy" type="button" data-export>Download history (CSV)</button></div>
+        <p class="err" id="xerr" role="alert" hidden></p>
         <table><thead><tr><th>Invoice</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody id="rows"></tbody></table>
         <p class="muted" id="empty" style="margin-top:14px">No invoices yet. Create your first one.</p>
+        <p class="muted" id="more" style="margin-top:14px" hidden></p>
       </div>
       <article class="card">
         <h2>New invoice</h2><p class="muted">Share the link or QR with your customer.</p>
@@ -49,6 +52,9 @@
       <details>
         <summary>Delete this checkout</summary>
         <p class="muted">This removes your viewing key, your invoices and every payment detail from Sotto, and it cannot be undone. Payment links stop working. Money already sent stays in your wallet. Backups hold older copies for up to 30 days.</p>
+        <p class="note">Your wallet keeps the payments, but not which order each one was for. If you need records for your accounts, download them first.</p>
+        <button class="btn ghost wide" type="button" data-export>Download history (CSV)</button>
+        <p class="err" id="dxerr" role="alert" hidden></p>
         <form id="del">
           <label for="delname">Type the shop name to confirm</label><input id="delname" autocomplete="off" required>
           <button class="btn danger wide" id="delgo">Delete everything</button><p class="err" id="derr" role="alert"></p>
@@ -68,10 +74,49 @@ async function load() {
     $("login").hidden = true; $("dash").hidden = false; $("shop").textContent = r.merchant.name;
     $("hookbox").hidden = !r.merchant.webhook; $("hookurl").textContent = r.merchant.webhook || "";
     $("empty").hidden = r.invoices.length > 0;
+    $("more").hidden = r.total <= r.invoices.length; $("more").textContent = `Showing the latest ${r.invoices.length} of ${r.total} invoices. The CSV file has all of them.`;
     $("rows").innerHTML = r.invoices.map(i => `<tr><td><a href="/pay/${esc(i.id)}" target="_blank" rel="noopener">${esc(i.label || i.id)}</a>${i.order_ref ? `<br><span class="muted">${esc(i.order_ref)}</span>` : ""}</td><td>${esc(i.amount)} ${esc(i.ticker)}</td><td><span class="pill ${esc(i.status)}">${esc(i.status)}</span></td><td>${new Date(i.created * 1000).toLocaleString()}</td></tr>`).join("");
     document.querySelectorAll(".tick").forEach(t => t.textContent = (r.invoices[0] || {}).ticker || t.textContent);
+    alerts();
   } catch (x) { $("dash").hidden = true; $("login").hidden = false; if (KEY) $("lerr").textContent = x.message; }
 }
+// alerts the merchant has dismissed: remembered in this browser only, and a new payment raises a new one
+let SEEN = []; try { SEEN = JSON.parse(localStorage.getItem("zc_seen")) || []; } catch (_) {}
+const dismiss = id => { SEEN = [...SEEN.slice(-199), id]; try { localStorage.setItem("zc_seen", JSON.stringify(SEEN)); } catch (_) {} };
+const when = t => t ? new Date(t * 1000).toLocaleString() : "";
+const count = (n, one, many) => n === 1 ? one : `${n} ${many}`;
+let SHOWN = "";
+async function alerts() {
+  let a; try { a = await api("/api/alerts", { headers: auth() }); } catch (_) { return; }
+  if (!a.synced_to) return;   // the wallet is catching up: keep what is shown
+  const o = a.other_activity, list = [];
+  if (a.check_account) {
+    const why = [];
+    if (o.payments_in) why.push(`${count(o.payments_in, "A payment", "payments")} came in that no invoice asked for${o.last_in ? ` (latest: ${when(o.last_in)})` : ""}.`);
+    if (o.more_out_than_invoices_in) why.push("More money went out than your invoices brought in.");
+    list.push({ id: `account:${o.payments_in}:${o.more_out_than_invoices_in}`, title: "Is this account used for more than Sotto?",
+      text: why.join(" ") + " If this is your main account, its viewing key shows Sotto everything that account does. Delete this checkout, and set up again with an account kept just for Sotto. A viewing key cannot be revoked, so to keep later payments out of its reach, move your money to a new account too. If you moved this money yourself, there is nothing to do." });
+  }
+  for (const p of a.invoice_payments) list.push({ id: "pay:" + p.invoice + ":" + p.txid,
+    title: p.kind === "extra" ? "An invoice was paid again" : "A payment came too late",
+    text: `${p.amount} ${p.ticker} for ${p.label || p.invoice}${p.order_ref ? ` (${p.order_ref})` : ""}${p.time ? `, ${when(p.time)}` : ""}. ` +
+      (p.kind === "extra" ? "The invoice was already paid in full, so this is probably a duplicate." : "The invoice had expired too long ago, so it still shows as expired.") +
+      " The money is in your wallet. A shielded payment does not show who sent it, so to refund it, ask your customer for an address." });
+  const open = list.filter(x => !SEEN.includes(x.id)), html = open.map((x, n) => `<div class="alert"><div><b>${esc(x.title)}</b><p>${esc(x.text)}</p></div><button class="copy" type="button" data-n="${n}">Dismiss</button></div>`).join("");
+  if (html === SHOWN) return;   // nothing new: leave the buttons, and any focus on them, alone
+  SHOWN = html; $("alerts").innerHTML = html;
+  $("alerts").querySelectorAll("button").forEach(b => b.onclick = () => { dismiss(open[b.dataset.n].id); alerts(); });
+}
+document.querySelectorAll("[data-export]").forEach(b => b.onclick = async () => {
+  const err = $(b.closest("details") ? "dxerr" : "xerr"); err.hidden = true; b.disabled = true;
+  try {
+    const r = await fetch("/api/export", { headers: auth() });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob());
+    a.download = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "sotto.csv";
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  } catch (x) { err.textContent = x.message; err.hidden = false; } finally { b.disabled = false; }
+});
 $("enter").onclick = () => { KEY = $("k").value.trim(); try { localStorage.setItem("zc_key", KEY); } catch (_) {} load(); };
 $("new").onsubmit = async e => {
   e.preventDefault(); $("nerr").textContent = ""; $("mk").disabled = true;
@@ -91,6 +136,7 @@ $("del").onsubmit = async e => {
   try {
     await api("/api/merchant", { method: "DELETE", headers: auth() });
     KEY = ""; try { localStorage.removeItem("zc_key"); } catch (_) {}
+    $("alerts").innerHTML = SHOWN = "";
     $("dash").hidden = true; $("login").hidden = false; $("k").value = ""; $("lerr").textContent = "Your checkout is deleted.";
   } catch (x) { $("derr").textContent = x.message; } finally { $("delgo").disabled = false; }
 };

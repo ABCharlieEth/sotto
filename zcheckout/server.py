@@ -1,8 +1,8 @@
 """Sotto: HTTP API and static files for the checkout (Pay) and the network view (Pulse). Run: python3 -m zcheckout.server"""
-import hashlib, json, os, secrets, time, re
+import hashlib, json, os, secrets, time, re, traceback
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
-from . import config, db, devtool, pulse, watcher, zip321
+from . import config, db, devtool, pulse, records, watcher, zip321
 
 PUBLIC = os.path.join(os.path.dirname(os.path.dirname(__file__)), "public")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
@@ -28,12 +28,13 @@ def invoice_view(r):
 class H(BaseHTTPRequestHandler):
     server_version = "zcheckout"
     def log_message(self, *a): pass
-    def send(self, code, obj=None, raw=None, ctype="application/json"):
+    def send(self, code, obj=None, raw=None, ctype="application/json", headers=()):
         body = raw if raw is not None else json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("content-type", ctype); self.send_header("content-length", str(len(body)))
         self.send_header("cache-control", "public, max-age=86400" if ctype.startswith("image/") else "no-store")
         self.send_header("x-content-type-options", "nosniff"); self.send_header("referrer-policy", "no-referrer")
+        for h in headers: self.send_header(*h)
         self.end_headers()
         if self.command != "HEAD": self.wfile.write(body)
     def body(self):
@@ -59,8 +60,20 @@ class H(BaseHTTPRequestHandler):
             m = self.merchant()
             if not m: return self.send(401, {"error": "api key"})
             rows = db.q("SELECT * FROM invoices WHERE merchant_id=? ORDER BY created DESC LIMIT 200", (m["id"],))
+            total = db.q("SELECT COUNT(*) AS n FROM invoices WHERE merchant_id=?", (m["id"],), one=True)["n"]
             return self.send(200, {"merchant": {"id": m["id"], "name": m["name"], "webhook": m["webhook"]},
-                                   "invoices": [invoice_view(r) for r in rows]})
+                                   "total": total, "invoices": [invoice_view(r) for r in rows]})
+        if p in ("/api/export", "/api/alerts"):
+            m = self.merchant()
+            if not m: return self.send(401, {"error": "api key"})
+            try:
+                if p == "/api/alerts": return self.send(200, records.alerts(m["id"]))
+                raw = records.export_csv(m["id"])
+            except Exception:   # never a file with payments missing
+                traceback.print_exc()
+                return self.send(503, {"error": "the payment records cannot be read right now, please try again in a minute"})
+            return self.send(200, raw=raw, ctype="text/csv; charset=utf-8",
+                             headers=[("content-disposition", f'attachment; filename="{records.file_name(m["name"])}"')])
         if p == "/api/merchant":
             m = self.merchant()
             if not m: return self.send(401, {"error": "api key"})

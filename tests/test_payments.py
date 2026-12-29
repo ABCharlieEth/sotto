@@ -1,5 +1,5 @@
 """The payment cases, run through the real matching code with a fake chain. Run: python3 -m unittest discover tests"""
-import contextlib, hashlib, hmac, http.client, io, json, os, sys, tempfile, threading, time, unittest
+import contextlib, csv, hashlib, hmac, http.client, io, json, os, sqlite3, sys, tempfile, threading, time, unittest
 
 TMP = tempfile.TemporaryDirectory()
 os.environ["ZC_DATA"] = TMP.name
@@ -8,14 +8,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from zcheckout import db, devtool, server, watcher
 
 DAY = 86400
+RECEIVED, MOVED_OUT, SYNCED_TO = devtool.received, devtool.moved_out, devtool.synced_to   # the tests below replace them
 
 class Payments(unittest.TestCase):
     def setUp(self):
         for t in ("webhook_events", "seen_outputs", "invoices", "merchants", "wallet_removals"): db.x("DELETE FROM " + t)
-        self.chain, self.tip, self.calls, self.sent, self.shop_up = {}, 100, [], [], True
+        self.chain, self.tip, self.calls, self.sent, self.shop_up, self.out, self.synced = {}, 100, [], [], True, [], 1000
         devtool.sync = lambda m: None
         devtool.tip = lambda m: self.tip
         devtool.received = lambda m: [dict(o) for o in self.chain.values()]
+        devtool.moved_out = lambda m: list(self.out)
+        devtool.synced_to = lambda m: self.synced
         watcher._post = self.post
         self.merchant("M")
 
@@ -33,7 +36,7 @@ class Payments(unittest.TestCase):
              (iid, mid, amount, "addr-" + iid, "zc:" + iid, now, now + expires_in))
 
     def pay(self, txid, value, memo="", address=None, height=100):
-        self.chain[txid] = {"txid": txid, "pool": 3, "index": 0, "value": value, "memo": memo, "address": address, "height": height}
+        self.chain[txid] = {"txid": txid, "pool": 3, "index": 0, "value": value, "memo": memo, "address": address, "height": height, "time": height and height * 100}
 
     def scan(self, mid="M"):
         watcher.scan_merchant(db.q("SELECT * FROM merchants WHERE id=?", (mid,), one=True))
@@ -154,13 +157,16 @@ class Payments(unittest.TestCase):
         self.assertEqual(v1, hmac.new(b"secret-M", at.encode() + b"." + body, hashlib.sha256).hexdigest())
         self.assertLess(abs(time.time() - int(at)), 5)
 
-    def ask(self, method, path, key):
+    def ask_raw(self, method, path, key):
         s = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H); threading.Thread(target=s.serve_forever, daemon=True).start()
         try:
             c = http.client.HTTPConnection(*s.server_address, timeout=5)
             c.request(method, path, headers={"authorization": "Bearer " + key}); r = c.getresponse()
-            return r.status, json.loads(r.read())
+            return r.status, r.read(), r.headers
         finally: c.close(); s.shutdown(); s.server_close()
+
+    def ask(self, method, path, key):
+        status, raw, _ = self.ask_raw(method, path, key); return status, json.loads(raw)
 
     def wallet(self, mid):
         d = devtool.wallet_dir(mid); os.makedirs(d, exist_ok=True)
@@ -194,9 +200,110 @@ class Payments(unittest.TestCase):
         finally: watcher._update = update
         watcher.remove_wallets(); self.assertEqual(set(self.rows().values()), {0})
 
+    def rows_of_export(self, mid="M"):
+        status, raw, headers = self.ask_raw("GET", "/api/export", "key-" + mid)
+        self.assertEqual((status, headers["content-type"]), (200, "text/csv; charset=utf-8")); self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        return list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
+
+    def test_export_has_every_invoice_and_payment(self):
+        self.invoice("A", amount=100_000_000); self.invoice("B"); self.invoice("C", expires_in=-8 * DAY)
+        db.x("UPDATE invoices SET created=created-10, label=?, order_ref=? WHERE id='A'", ("กาแฟ, \"two\"\nlines", "=HYPERLINK(1)"))
+        self.pay("t1", 40_000_000, "zc:A", height=80); self.pay("t2", 60_000_000, "zc:A", height=85); self.scan()
+        self.pay("t3", 100_000_000, "zc:A", height=95); self.pay("t4", 100, "zc:C", height=96); self.pay("t5", 7, "", "elsewhere", height=97); self.scan()
+        r = self.rows_of_export()
+        self.assertEqual([(x["invoice"], x["status"], x["invoice_amount"], x["payment_amount"], x["txid"], x["payment_note"][:5]) for x in r if x["invoice"] == "A"],
+                         [("A", "paid", "1", "0.4", "t1", ""), ("A", "paid", "", "0.6", "t2", ""), ("A", "paid", "", "1", "t3", "extra")])
+        self.assertEqual({(x["invoice"], x["txid"], x["payment_note"][:4]) for x in r if x["invoice"] != "A"}, {("B", "", ""), ("C", "t4", "late")})
+        self.assertEqual((r[0]["invoice"], r[0]["label"], r[0]["order_ref"]), ("A", "กาแฟ, \"two\"\nlines", "'=HYPERLINK(1)"))
+        self.assertEqual((r[0]["payment_time_utc"], r[0]["block"], r[0]["currency"]), ("1970-01-01 02:13:20", "80", "TAZ"))
+
+    def test_export_is_complete_and_private(self):
+        self.merchant("N"); self.invoice("Z", mid="N"); self.invoice("A0")
+        for n in range(1, 251): self.invoice(f"A{n}")
+        self.assertEqual(len(self.rows_of_export()), 251); self.assertEqual([x["invoice"] for x in self.rows_of_export("N")], ["Z"])
+        j = self.ask("GET", "/api/invoices", "key-M")[1]; self.assertEqual((j["total"], len(j["invoices"])), (251, 200))
+        for path in ("/api/export", "/api/alerts"): self.assertEqual(self.ask("GET", path, "wrong")[0], 401)
+
+    def test_export_never_leaves_payments_out_silently(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.chain.clear()
+        self.assertEqual([(x["payment_amount"], x["txid"], x["block"]) for x in self.rows_of_export()], [("0.000001", "t1", "90")])
+        def locked(m): raise RuntimeError("database is locked")
+        devtool.received = locked
+        with contextlib.redirect_stderr(io.StringIO()): self.assertEqual(self.ask("GET", "/api/export", "key-M")[0], 503)
+
+    def alerts(self): return self.ask("GET", "/api/alerts", "key-M")[1]
+    def spend(self, value, height, older=False): self.out.append({"txid": f"s{len(self.out)}", "value": value, "height": height, "time": height, "older": older})
+
+    def test_alert_for_a_duplicate_payment(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.assertEqual(self.alerts()["invoice_payments"], [])
+        self.pay("t2", 100, "", "addr-A", height=95); self.scan(); self.check("A", "paid", 100)
+        a = self.alerts(); self.assertEqual([(p["invoice"], p["kind"], p["txid"]) for p in a["invoice_payments"]], [("A", "extra", "t2")])
+        self.assertFalse(a["check_account"])   # the shop's own customer, not another use of the account
+
+    def test_alert_for_a_duplicate_before_the_first_one_confirms(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=100); self.pay("t2", 100, "zc:A", height=100); self.scan(); self.check("A", "seen", 200)
+        self.assertEqual([(p["kind"], p["txid"]) for p in self.alerts()["invoice_payments"]], [("extra", "t2")])
+
+    def test_no_alert_for_an_overpayment_a_top_up_or_what_the_next_scan_counts(self):
+        self.invoice("A"); self.invoice("B"); self.invoice("C", expires_in=-DAY)
+        self.pay("t1", 150, "zc:A", height=90); self.pay("t2", 40, "zc:B", height=90); self.pay("t3", 60, "zc:B", height=91); self.scan()
+        self.pay("t4", 100, "zc:C", height=92)   # landed, not scanned yet
+        a = self.alerts(); self.assertEqual((a["invoice_payments"], a["check_account"]), ([], False))
+        self.pay("t5", 100, "zc:A", height=None); self.assertEqual(self.alerts()["invoice_payments"], [])   # not in a block
+
+    def test_alert_for_a_late_payment(self):
+        self.invoice("A", expires_in=-8 * DAY); self.scan(); db.x("UPDATE invoices SET status='expired'"); self.pay("t1", 100, "zc:A", height=90); self.scan()
+        a = self.alerts(); self.assertEqual([(p["invoice"], p["kind"]) for p in a["invoice_payments"]], [("A", "late")]); self.assertFalse(a["check_account"])
+
+    def test_alert_for_a_payment_no_invoice_asked_for(self):
+        self.pay("t1", 100, "rent", "elsewhere", height=90)
+        self.pay("t2", 50, "", None, height=91)   # change
+        a = self.alerts(); self.assertTrue(a["check_account"]); self.assertEqual((a["other_activity"]["payments_in"], a["other_activity"]["last_in"]), (1, 9000))
+        for secret in ("rent", "elsewhere", "t1"): self.assertNotIn(secret, json.dumps(a))
+
+    def test_moving_the_takings_is_no_alert(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.spend(60, 90); self.spend(40, 95)
+        a = self.alerts(); self.assertEqual((a["other_activity"]["payments_out"], a["check_account"]), (2, False))
+        self.spend(1, 96); self.assertTrue(self.alerts()["check_account"])   # more than the invoices brought in
+
+    def test_spending_before_the_first_sale_is_an_alert(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.spend(50, 80); self.assertTrue(self.alerts()["check_account"])
+
+    def test_spending_money_from_before_sign_up_is_an_alert(self):
+        self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.spend(0, 95, older=True); self.assertTrue(self.alerts()["check_account"])
+
+    def test_alerts_wait_for_the_wallet(self):
+        self.pay("t1", 100, "", "elsewhere"); self.synced = None
+        self.assertEqual(self.alerts(), {"synced_to": None, "invoice_payments": [], "other_activity": None, "check_account": False})
+
     def test_old_database_gets_a_secret(self):
         db.x("UPDATE merchants SET webhook_secret=NULL"); db._upgrade(db.db())
         self.assertTrue(db.q("SELECT * FROM merchants", one=True)["webhook_secret"].startswith("zcw_"))
+
+class Wallet(unittest.TestCase):
+    """Reading the wallet database, on a small copy of the views zcash_client_sqlite 0.22 gives."""
+    def test_reading_the_wallet(self):
+        d = devtool.wallet_dir("W"); os.makedirs(d, exist_ok=True); c = sqlite3.connect(os.path.join(d, "data.sqlite")); self.addCleanup(c.close)
+        c.executescript("""CREATE TABLE v_transactions (txid, mined_height, block_time, account_balance_delta, fee_paid, spent_note_count);
+            CREATE TABLE v_tx_outputs (txid, output_pool, output_index, value, memo, from_account_uuid, to_account_uuid, to_address, is_change);
+            CREATE TABLE blocks (height, time); CREATE TABLE scan_queue (block_range_start, block_range_end, priority);
+            INSERT INTO blocks VALUES (1, 10), (2, 20); INSERT INTO scan_queue VALUES (0, 1, 0), (1, 3, 10);""")
+        tx = lambda name, *rest: c.execute("INSERT INTO v_transactions VALUES (?,?,?,?,?,?)", (name[::-1], *rest))
+        out = lambda name, i, value, frm, to, addr, change=0: c.execute("INSERT INTO v_tx_outputs VALUES (?,3,?,?,?,?,?,?,?)", (name[::-1], i, value, b"hi" + bytes(9), frm, to, addr, change))
+        tx(b"sale", 1, 10, 1000, None, 0); out(b"sale", 0, 1000, None, "me", "u1")
+        tx(b"sweep", 1, 10, -610, 10, 1); out(b"sweep", 0, 600, "me", None, "u9"); out(b"sweep", 1, 390, "me", "me", None, 1)
+        tx(b"merge", 1, 10, -10, 10, 1); out(b"merge", 0, 380, "me", "me", None, 1)                 # stays in the account
+        tx(b"unread", 2, 20, -80, None, 1); out(b"unread", 0, 300, None, "me", None, 1)             # the sent output is not known
+        tx(b"old", 2, 20, 4000, 10, 0); out(b"old", 0, 4000, "me", "me", None, 1); out(b"old", 1, 700, "me", None, "u9")
+        tx(b"oldraw", 2, 20, 5000, None, 0); out(b"oldraw", 0, 5000, None, "me", None, 0)           # change, before the full transaction is read
+        tx(b"waiting", None, None, -50, 10, 1); out(b"waiting", 0, 40, "me", None, "u9"); c.commit()
+        name = lambda o: bytes.fromhex(o["txid"]).decode()
+        self.assertEqual([(name(o), o["value"], o["memo"], o["address"], o["height"], o["time"]) for o in RECEIVED("W")],
+                         [("sale", 1000, "hi", "u1", 1, 10), ("oldraw", 5000, "hi", None, 2, 20)])
+        self.assertEqual([(name(o), o["value"], o["older"]) for o in MOVED_OUT("W")],
+                         [("sweep", 600, False), ("unread", 80, False), ("old", 700, True), ("oldraw", 0, True)])
+        self.assertEqual(SYNCED_TO("W"), 20)
+        c.execute("INSERT INTO scan_queue VALUES (3, 9, 20)"); c.commit(); self.assertIsNone(SYNCED_TO("W"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,10 @@ input:focus-visible,textarea:focus-visible,.btn:focus-visible{outline:2px solid 
 .settings details{margin-top:14px}.settings summary{cursor:pointer;font-weight:600;font-size:14px}.settings details p{margin-top:8px}
 .settings .secret+.muted{margin-top:8px}
 .btn.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+.head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}.head h1{margin:0}
+.settings details .btn.wide{margin-top:12px}
+.alert{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;background:var(--soft);border:1px solid var(--zec);border-radius:14px;padding:14px 16px;margin-top:14px;font-size:14px}
+.alert p{margin:4px 0 0;color:var(--ink2);max-width:78ch;overflow-wrap:anywhere}.alert .copy{flex:none}
 /* pay page */
 .pay{max-width:460px;margin:24px auto 0}
 .amount{font-size:44px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
