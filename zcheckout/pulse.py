@@ -5,8 +5,7 @@ allows ~1440 requests a day, so only ONE Sotto instance should refresh; others p
 import json, os, sqlite3, threading, time, traceback, urllib.request
 from . import config, pulse_sources as sources
 
-NU7_TARGET = os.environ.get("ZC_NU7_TARGET", "2026-11-05T00:00:00Z")   # announced target; height decided 2026-10-20
-UPSTREAM = os.environ.get("ZC_PULSE_UPSTREAM", "")                    # another Sotto that refreshes, e.g. http://127.0.0.1:8921
+UPSTREAM = os.environ.get("ZC_PULSE_UPSTREAM", "")   # another Sotto that refreshes, e.g. http://127.0.0.1:8921
 SHIELDED = ("ironwood", "orchard", "sapling", "sprout")
 STATE = {"chain": None, "stats": None, "miners": None, "t": {}, "up": (0, None)}
 lock = threading.Lock()
@@ -70,7 +69,7 @@ def pulse():
     return {"ready": True, "height": ch["height"], "supply": total, "price": price,
             "price_change_24h": (st or {}).get("price_change_24h"), "market_cap": (st or {}).get("market_cap"),
             "pools": pools, "shielded": shielded, "shielded_share": shielded / total if total else None,
-            "sprout": {"zec": pools.get("sprout", 0), "usd": pools.get("sprout", 0) * price if price else None, "nu7_target": NU7_TARGET},
+            "sprout": {"zec": pools.get("sprout", 0), "usd": pools.get("sprout", 0) * price if price else None},
             "network": st, "mining": miner_summary(mi), "upgrades": ch["upgrades"][-5:],
             "history": [{"t": r[0], "shielded_share": sum(json.loads(r[1]).get(p, 0) for p in SHIELDED) / r[2]} for r in reversed(hist)],
             "updated": t}

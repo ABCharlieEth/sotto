@@ -1,15 +1,15 @@
 """The payment cases, run through the real matching code with a fake chain. Run: python3 -m unittest discover tests"""
-import contextlib, csv, hashlib, hmac, http.client, io, json, os, sqlite3, sys, tempfile, threading, time, unittest
+import contextlib, csv, hashlib, hmac, http.client, io, json, os, socket, sqlite3, sys, tempfile, threading, time, unittest
 
 TMP = tempfile.TemporaryDirectory()
 os.environ["ZC_DATA"] = TMP.name
 os.environ.pop("ZC_CONFIRMATIONS", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from unittest import mock
-from zcheckout import config, db, devtool, server, watcher
+from zcheckout import config, db, devtool, records, server, watcher
 
 DAY = 86400
-SYNC, RECEIVED, MOVED_OUT, SYNCED_TO = devtool.sync, devtool.received, devtool.moved_out, devtool.synced_to   # the tests below replace them
+SYNC, RECEIVED, HISTORY, POST = devtool.sync, devtool.received, devtool.history, watcher._post   # the tests below replace them
 
 class Payments(unittest.TestCase):
     def setUp(self):
@@ -18,8 +18,7 @@ class Payments(unittest.TestCase):
         devtool.sync = lambda m: None
         devtool.tip = lambda m: self.tip
         devtool.received = lambda m: [dict(o) for o in self.chain.values()]
-        devtool.moved_out = lambda m: list(self.out)
-        devtool.synced_to = lambda m: self.synced
+        devtool.history = lambda m: (self.synced, devtool.received(m), list(self.out))
         watcher._post = self.post
         self.merchant("M")
 
@@ -144,12 +143,12 @@ class Payments(unittest.TestCase):
         self.merchant("N"); self.invoice("A"); self.invoice("B", mid="N"); self.pay("t1", 100, "zc:B", height=90)
         watcher.STATE["last"] = None; self.broken_wallets("M")
         self.check("B", "paid", 100); self.assertIsNotNone(watcher.STATE["last"])
-        self.assertEqual(watcher.STATE["error"], "1 of 2 merchants not scanned: wallet is broken")
+        self.assertEqual(watcher.STATE["error"], "some wallets could not be scanned")   # public, so no details
         self.broken_wallets(); self.assertIsNone(watcher.STATE["error"])
 
     def test_every_wallet_broken_is_an_outage(self):
         self.invoice("A"); watcher.STATE["last"] = 1; self.broken_wallets("M")
-        self.assertEqual(watcher.STATE["last"], 1); self.assertIn("1 of 1", watcher.STATE["error"])
+        self.assertEqual(watcher.STATE["last"], 1); self.assertEqual(watcher.STATE["error"], "no wallet could be scanned")
 
     def test_webhook_signature(self):
         self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.deliver()
@@ -227,7 +226,10 @@ class Payments(unittest.TestCase):
 
     def test_export_never_leaves_payments_out_silently(self):
         self.invoice("A"); self.pay("t1", 100, "zc:A", height=90); self.scan(); self.chain.clear()
-        self.assertEqual([(x["payment_amount"], x["txid"], x["block"]) for x in self.rows_of_export()], [("0.000001", "t1", "90")])
+        self.assertEqual([(x["payment_amount"], x["txid"], x["block"], x["payment_note"][:7]) for x in self.rows_of_export()], [("0.000001", "t1", "90", "counted")])
+        self.invoice("B"); self.pay("t2", 40, "zc:B", height=80); self.pay("t3", 60, "zc:B", height=90); self.scan(); del self.chain["t3"]
+        self.assertEqual([(x["payment_amount"], x["txid"], x["payment_note"][:7]) for x in self.rows_of_export() if x["invoice"] == "B"],
+                         [("0.0000004", "t2", ""), ("0.0000006", "t3", "counted")])
         def locked(m): raise RuntimeError("database is locked")
         devtool.received = locked
         with contextlib.redirect_stderr(io.StringIO()): self.assertEqual(self.ask("GET", "/api/export", "key-M")[0], 503)
@@ -296,6 +298,87 @@ class Payments(unittest.TestCase):
                                     (set(), 400, "not a valid"), (RuntimeError("q" * 200), 503, "try again")):
             got = self.sign_up(parts); self.assertEqual(got[0], status); self.assertIn(says, got[1]); self.assertNotIn("qqq", got[1])
 
+    def test_a_failed_sign_up_leaves_no_viewing_key(self):
+        server.SIGNUPS.clear(); made = []; key = config.UFVK_PREFIX + "q" * 200
+        def broken(mid): raise RuntimeError(key + " is broken")
+        with mock.patch.multiple(devtool, key_parts=lambda k: {"Orchard"}, init_view_only=lambda mid, *a: made.append(self.wallet(mid)), first_address=broken), \
+             contextlib.redirect_stdout(io.StringIO()) as log:
+            status, answer = self.ask("POST", "/api/merchants", "", {"name": "Shop", "ufvk": key})
+        self.assertEqual((status, len(made), os.path.exists(made[0])), (503, 1, False))
+        self.assertNotIn("qqq", json.dumps(answer) + log.getvalue()); self.assertEqual(self.rows()["merchants"], 1)
+
+    def test_bad_requests_get_an_answer(self):
+        for body in ([1], "text", {"amount": "1", "label": "\ud800"}):
+            for path in ("/api/merchants", "/api/invoices"): self.assertEqual(self.ask("POST", path, "key-M", body)[0], 400)
+
+    def test_a_shop_can_only_have_so_many_open_invoices(self):
+        with mock.patch.object(config, "MAX_WATCHED", 2), mock.patch.object(devtool, "new_address", side_effect=["a1", "a2", "a3"]):
+            self.assertEqual([self.ask("POST", "/api/invoices", "key-M", {"amount": "1"})[0] for _ in range(3)], [201, 201, 429])
+            db.x("UPDATE invoices SET status='expired', expires=0 WHERE address='a1'")
+            self.assertEqual(self.ask("POST", "/api/invoices", "key-M", {"amount": "1"})[0], 201)
+
+    def test_the_order_reference_is_not_public(self):
+        self.invoice("ABCDEF"); db.x("UPDATE invoices SET order_ref='Somchai, room 4'")
+        self.assertNotIn("order_ref", self.ask("GET", "/api/invoices/ABCDEF", "")[1])
+        self.assertEqual(self.ask("GET", "/api/invoices", "key-M")[1]["invoices"][0]["order_ref"], "Somchai, room 4")
+
+    def test_formulas_in_free_text(self):
+        for text, cell in (("=1", "'=1"), ("\n=1", "\n'=1"), ("\tx", "'\tx"), ("\uff1d1", "'\uff1d1"), ("a;=1;b", "a;'=1;b"), ("a-b", "a-b"), ("2 coffees; 1 tea", "2 coffees; 1 tea"), (None, "")):
+            self.assertEqual(records._text(text), cell)
+
+    def test_a_reorg_in_the_last_hour_of_the_late_window(self):
+        self.invoice("A", expires_in=-7 * DAY + 60); self.pay("t1", 100, "zc:A", height=99); self.scan(); self.check("A", "paid", 100)
+        self.chain["t1"]["height"] = None; db.x("UPDATE invoices SET expires=expires-120"); self.scan(); self.check("A", "expired", 0)
+        self.chain["t1"]["height"] = 100; self.tip = 101; self.scan(); self.deliver(); self.deliver(); self.deliver(); self.check("A", "paid", 100)
+        self.assertEqual([e for _, e in self.events()], ["invoice.paid", "invoice.reverted", "invoice.paid"])
+
+    def test_a_partly_paid_invoice_is_not_watched_for_ever(self):
+        self.invoice("A", expires_in=-6 * DAY); self.pay("t1", 1, "zc:A", height=90); self.scan(); self.check("A", "underpaid", 1); self.assertTrue(watcher.watched("M"))
+        db.x("UPDATE invoices SET expires=expires-?", (3 * DAY,)); self.assertFalse(watcher.watched("M"))
+        self.pay("t2", 99, "zc:A", height=95); self.assertEqual([p["kind"] for p in self.alerts()["invoice_payments"]], ["late"])
+
+    def test_a_wallet_that_cannot_be_removed_does_not_stop_the_others(self):
+        for mid in ("X", "Y"): self.wallet(mid); db.x("INSERT INTO wallet_removals VALUES (?)", (mid,))
+        remove = watcher.shutil.rmtree
+        def stuck(path):
+            if path.endswith("X"): raise OSError("busy")
+            remove(path)
+        with mock.patch.object(watcher.shutil, "rmtree", stuck), contextlib.redirect_stderr(io.StringIO()): watcher.remove_wallets()
+        self.assertEqual([r["merchant_id"] for r in db.q("SELECT * FROM wallet_removals")], ["X"])
+        watcher.remove_wallets(); self.assertEqual(self.rows()["wallet_removals"], 0)
+
+    def test_a_slow_shop_does_not_hold_up_the_others(self):
+        self.merchant("N", webhook="https://slow.example/hook"); go = threading.Event(); self.addCleanup(go.set)
+        for iid, mid in (("A", "N"), ("B", "M")): self.invoice(iid, mid=mid); self.pay("t" + iid, 100, "zc:" + iid, height=90); self.scan(mid)
+        def post(url, body, headers, timeout=10):
+            if "slow" in url: go.wait(20)
+            self.post(url, body, headers)
+        watcher._post = post; self.due_now(); t = threading.Thread(target=watcher.deliver_webhooks); t.start(); until = time.time() + 5
+        while not self.calls and time.time() < until: time.sleep(.02)
+        self.assertEqual(self.events(), [("B-1", "invoice.paid")]); go.set(); t.join(); self.assertEqual(len(self.calls), 2)
+
+    def test_no_webhook_after_the_merchant_left(self):
+        for iid in ("A", "B"): self.invoice(iid); self.pay("t" + iid, 100, "zc:" + iid, height=90)
+        self.scan(); watcher._post = lambda *a, **k: (self.calls.append(1), watcher.delete_merchant("M"))
+        self.deliver(); self.assertEqual(len(self.calls), 1)
+
+    def test_an_endpoint_that_drips_is_cut_off(self):
+        s = socket.create_server(("127.0.0.1", 0)); self.addCleanup(s.close); stop = threading.Event(); self.addCleanup(stop.set)
+        def drip():
+            c, _ = s.accept(); c.sendall(b"\x16\x03\x03\x40\x00")   # the start of a long TLS record, then a byte now and then
+            with c, contextlib.suppress(OSError):
+                while not stop.wait(.2): c.sendall(b"\x02")
+        threading.Thread(target=drip, daemon=True).start(); t = time.monotonic()
+        with mock.patch.object(watcher, "_public_address", return_value="127.0.0.1"), self.assertRaises(OSError):
+            POST(f"https://shop.example:{s.getsockname()[1]}/", b"{}", {}, timeout=1)
+        self.assertLess(time.monotonic() - t, 4)
+
+    def test_webhooks_stay_off_this_machine(self):
+        for ip in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "::ffff:10.0.0.1"):
+            with mock.patch.object(socket, "getaddrinfo", return_value=[(0, 0, 0, "", (ip, 443))]), self.assertRaises(ValueError): watcher._public_address("x", 443)
+        self.assertTrue(watcher._is_this_machine(watcher.ipaddress.ip_address("127.0.0.1")))
+        self.assertFalse(watcher._is_this_machine(watcher.ipaddress.ip_address("1.1.1.1")))
+
     def test_no_invoice_without_its_own_address(self):
         order = {"amount": "0.1"}
         with mock.patch.object(devtool, "new_address", return_value="its-own"):
@@ -321,7 +404,14 @@ class Tool(unittest.TestCase):
         a = "utest1" + "q" * 120
         self.tool(f"echo '     Address: {a}'"); self.assertEqual(devtool.new_address("M"), a)
         self.tool("echo 'Account 1'"); self.assertRaises(RuntimeError, devtool.new_address, "M")
+        busy = os.path.join(TMP.name, "busy"); open(busy, "w").close()   # another call is writing: the next try works
+        self.tool(f"""if [ -e {busy} ]; then rm {busy}; echo 'Error: database file is locked' >&2; exit 1; fi; echo '     Address: {a}'"""); self.assertEqual(devtool.new_address("M"), a)
         self.tool("echo 'Error: no address at this index' >&2; exit 1"); self.assertRaisesRegex(RuntimeError, "no address at this index", devtool.new_address, "M")
+
+    def test_a_timeout_does_not_name_the_key(self):
+        self.tool("exec sleep 5")
+        with self.assertRaises(RuntimeError) as e: devtool.run("wallet", "--fvk", "uviewSECRET", timeout=.2)
+        self.assertNotIn("SECRET", str(e.exception)); self.assertIsNone(e.exception.__cause__)
 
     def test_unread_memos_are_reported_and_do_not_stop_the_scan(self):
         self.tool("""case "$*" in *enhance*) echo 'Error: unknown branch id' >&2; exit 1;; esac""")
@@ -346,12 +436,13 @@ class Wallet(unittest.TestCase):
         tx(b"oldraw", 2, 20, 5000, None, 0); out(b"oldraw", 0, 5000, None, "me", None, 0)           # change, before the full transaction is read
         tx(b"waiting", None, None, -50, 10, 1); out(b"waiting", 0, 40, "me", None, "u9"); c.commit()
         name = lambda o: bytes.fromhex(o["txid"]).decode()
-        self.assertEqual([(name(o), o["value"], o["memo"], o["address"], o["height"], o["time"]) for o in RECEIVED("W")],
+        synced, received, moved = HISTORY("W"); self.assertEqual(received, RECEIVED("W"))
+        self.assertEqual([(name(o), o["value"], o["memo"], o["address"], o["height"], o["time"]) for o in received],
                          [("sale", 1000, "hi", "u1", 1, 10), ("oldraw", 5000, "hi", None, 2, 20)])
-        self.assertEqual([(name(o), o["value"], o["older"]) for o in MOVED_OUT("W")],
+        self.assertEqual([(name(o), o["value"], o["older"]) for o in moved],
                          [("sweep", 600, False), ("unread", 80, False), ("old", 700, True), ("oldraw", 0, True)])
-        self.assertEqual(SYNCED_TO("W"), 20)
-        c.execute("INSERT INTO scan_queue VALUES (3, 9, 20)"); c.commit(); self.assertIsNone(SYNCED_TO("W"))
+        self.assertEqual(synced, 20)
+        c.execute("INSERT INTO scan_queue VALUES (3, 9, 20)"); c.commit(); self.assertIsNone(HISTORY("W")[0])
 
 if __name__ == "__main__":
     unittest.main()

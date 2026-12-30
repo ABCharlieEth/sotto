@@ -1,5 +1,5 @@
 """Sotto: HTTP API and static files for the checkout (Pay) and the network view (Pulse). Run: python3 -m zcheckout.server"""
-import hashlib, json, os, secrets, time, re, traceback
+import hashlib, json, os, secrets, shutil, time, re, traceback
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 from . import config, db, devtool, pulse, records, watcher, zip321
@@ -16,9 +16,10 @@ def new_id(n=10):
 
 def hkey(k): return hashlib.sha256(k.encode()).hexdigest()
 
-def invoice_view(r):
+def invoice_view(r, public=False):
+    """An invoice as the API gives it. Anyone with the payment link sees the public one: no order reference in it."""
     memo = r["memo"]
-    return {"id": r["id"], "label": r["label"], "order_ref": r["order_ref"], "status": r["status"],
+    return {"id": r["id"], "label": r["label"], **({} if public else {"order_ref": r["order_ref"]}), "status": r["status"],
             "amount": zip321.zat_to_zec(r["amount_zat"]), "amount_zat": r["amount_zat"], "ticker": config.TICKER,
             "received": zip321.zat_to_zec(r["received_zat"]), "address": r["address"], "memo": memo,
             "uri": zip321.uri(r["address"], r["amount_zat"], memo, r["label"] or None),
@@ -39,8 +40,11 @@ class H(BaseHTTPRequestHandler):
         if self.command != "HEAD": self.wfile.write(body)
     def body(self):
         n = int(self.headers.get("content-length") or 0)
-        if n > 20000: raise ValueError("too large")
-        return json.loads(self.rfile.read(n) or b"{}")
+        if not 0 <= n <= 20000: raise ValueError("size")
+        b = json.loads(self.rfile.read(n) or b"{}")
+        if not isinstance(b, dict): raise ValueError("not an object")
+        json.dumps(b, ensure_ascii=False).encode()   # half a surrogate pair is fine for JSON, but no database takes it
+        return b
     def merchant(self):
         k = (self.headers.get("authorization") or "").removeprefix("Bearer ").strip()
         return db.q("SELECT * FROM merchants WHERE key_hash=?", (hkey(k),), one=True) if k else None
@@ -55,7 +59,7 @@ class H(BaseHTTPRequestHandler):
         if p.startswith("/api/invoices/"):
             i = p.rsplit("/", 1)[-1]
             r = db.q("SELECT * FROM invoices WHERE id=?", (i,), one=True) if ID.match(i) else None
-            return self.send(200, invoice_view(r)) if r else self.send(404, {"error": "not found"})
+            return self.send(200, invoice_view(r, public=True)) if r else self.send(404, {"error": "not found"})
         if p == "/api/invoices":
             m = self.merchant()
             if not m: return self.send(401, {"error": "api key"})
@@ -66,13 +70,15 @@ class H(BaseHTTPRequestHandler):
         if p in ("/api/export", "/api/alerts"):
             m = self.merchant()
             if not m: return self.send(401, {"error": "api key"})
-            try:
-                if p == "/api/alerts": return self.send(200, records.alerts(m["id"]))
-                raw = records.export_csv(m["id"])
+            one = devtool.lock("records " + m["id"])   # one at a time for a merchant: each reads the whole wallet
+            if not one.acquire(timeout=10): return self.send(429, {"error": "the payment records are already being read, please try again in a minute"})
+            try: made = records.alerts(m["id"]) if p == "/api/alerts" else records.export_csv(m["id"])
             except Exception:   # never a file with payments missing
                 traceback.print_exc()
                 return self.send(503, {"error": "the payment records cannot be read right now, please try again in a minute"})
-            return self.send(200, raw=raw, ctype="text/csv; charset=utf-8",
+            finally: one.release()
+            if p == "/api/alerts": return self.send(200, made)
+            return self.send(200, raw=made, ctype="text/csv; charset=utf-8",
                              headers=[("content-disposition", f'attachment; filename="{records.file_name(m["name"])}"')])
         if p == "/api/merchant":
             m = self.merchant()
@@ -88,7 +94,9 @@ class H(BaseHTTPRequestHandler):
         with open(f, "rb") as fh: raw = fh.read()
         # link previews need full addresses: pages write __ORIGIN__ where the public site address goes
         if f.endswith(".html"): raw = raw.replace(b"__ORIGIN__", config.PUBLIC_URL.rstrip("/").encode())
-        return self.send(200, raw=raw, ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
+        # no other site may show the dashboard inside its own page and lead a merchant's clicks. A shop may embed a payment page
+        return self.send(200, raw=raw, ctype=TYPES.get(os.path.splitext(f)[1], "application/octet-stream"),
+                         headers=[("x-frame-options", "DENY")] if p == "/merchant.html" else [])
 
     do_HEAD = do_GET   # link preview bots often ask for the headers first
 
@@ -128,12 +136,13 @@ class H(BaseHTTPRequestHandler):
             mid = new_id(12); key = "zck_" + secrets.token_urlsafe(24)
             try:
                 devtool.init_view_only(mid, name, ufvk)
-                addr = devtool.first_address(mid)
+                addr = devtool.first_address(mid); secret = db.new_webhook_secret()
+                db.x("INSERT INTO merchants (id, name, key_hash, address, webhook, created, webhook_secret) VALUES (?,?,?,?,?,?,?)",
+                     (mid, name, hkey(key), addr, hook, int(time.time()), secret))
             except Exception as e:
-                return self.send(400, {"error": "viewing key rejected: " + str(e)[:200]})
-            secret = db.new_webhook_secret()
-            db.x("INSERT INTO merchants (id, name, key_hash, address, webhook, created, webhook_secret) VALUES (?,?,?,?,?,?,?)",
-                 (mid, name, hkey(key), addr, hook, int(time.time()), secret))
+                shutil.rmtree(devtool.wallet_dir(mid), ignore_errors=True)   # the key is in it, and nobody could delete it later
+                print("sign-up failed: " + str(e).replace(ufvk, "<viewing key>")[:300], flush=True)
+                return self.send(503, {"error": "Your checkout could not be set up right now, and nothing was kept. Please try again in a minute."})
             return self.send(201, {"merchant_id": mid, "api_key": key, "address": addr, "webhook_secret": secret if hook else None,
                                    "note": "Keep the api_key: it is shown once. The viewing key cannot spend, but it shows this account's payments in and out."})
         if p == "/api/invoices":
@@ -146,6 +155,8 @@ class H(BaseHTTPRequestHandler):
                 if zat <= 0: raise ValueError
             except Exception:
                 return self.send(400, {"error": "amount in ZEC, up to 8 decimals"})
+            if len(watcher.watched(m["id"], "id")) >= config.MAX_WATCHED:
+                return self.send(429, {"error": f"This shop has {config.MAX_WATCHED} unpaid invoices from the last days, which is the most Sotto follows at a time."})
             iid = new_id(10); now = int(time.time())
             try: addr = devtool.new_address(m["id"])
             except Exception as e:   # never another address in its place: the shop would share a link that may not be payable

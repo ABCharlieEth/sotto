@@ -14,7 +14,7 @@ async function load() {
   $("share").textContent = pct(d.shielded_share); $("shieldedZec").textContent = n0(d.shielded) + " ZEC";
   const m = d.mining;
   if (m) { const top = m.top.find(t => !/^(Untagged|Mined-by user tags|Unknown)$/.test(t.name)), untagged = (m.top.find(t => t.name === "Untagged") || { share: 0 }).share;
-    $("nk").textContent = top ? pct(top.share) : "..."; $("nkNote").textContent = (top ? top.name + ", " : "") + pct(untagged, 0) + " untagged"; $("minedBlocks").textContent = n0(m.blocks) + " blocks";
+    $("nk").textContent = top ? pct(top.share) : "..."; $("nkNote").textContent = (top ? top.name + ", " : "") + pct(untagged, 0) + " untagged"; $("minedBlocks").textContent = "last " + n0(m.blocks) + " blocks" + ((d.network || {}).blocks_24h ? ", about " + Math.round(m.blocks / d.network.blocks_24h * 24) + " h" : "");
     let acc = 0; $("miners").innerHTML = m.top.map(t => { const half = acc * 2 < m.blocks; acc += t.blocks;
       return `<li class="${half && !/^(Untagged|Mined-by user tags|Unknown)$/.test(t.name) ? "half" : ""}"><span class="nm">${t.name.replace(/[<>&]/g, "")}</span><span class="pc">${pct(t.share)}</span><span class="mb"><i style="width:${(t.share * 100).toFixed(1)}%"></i></span></li>`; }).join(""); }
   const net = d.network || {};
@@ -26,13 +26,10 @@ async function load() {
   $("supply").textContent = n0(d.supply) + " ZEC";
   $("stack").innerHTML = POOLS.map(([k, , c]) => `<i style="width:${((d.pools[k] || 0) / d.supply * 100).toFixed(2)}%;background:${c}" title="${k}"></i>`).join("");
   $("poolRows").innerHTML = POOLS.filter(([k]) => d.pools[k] != null).map(([k, name, c, sh]) => `<tr><td><span class="sw" style="background:${c}"></span>${name}${sh ? '<span class="tag">shielded</span>' : ""}</td><td>${n0(d.pools[k])}</td><td>${usd(d.pools[k] * (d.price || 0))}</td><td>${pct(d.pools[k] / d.supply)}</td></tr>`).join("");
-  // sprout sunset
-  $("sproutZec").textContent = n0(d.sprout.zec) + " ZEC"; $("sproutUsd").textContent = d.sprout.usd ? usd(d.sprout.usd) + " still in Sprout" : "";
-  const days = Math.max(0, Math.ceil((Date.parse(d.sprout.nu7_target) - Date.now()) / 864e5)); $("days").textContent = days;
-  $("dayBar").style.width = Math.max(2, 100 - days / 60 * 100) + "%";
-  // upgrades: the last activations, then NU7
-  $("ups").innerHTML = d.upgrades.slice(-4).map(u => `<li><i></i><span>${u.name}</span><em>block ${n0(u.height)}</em></li>`).join("") +
-    `<li class="next"><i></i><span>NU7, 25 s blocks</span><em>target ${new Date(d.sprout.nu7_target).toLocaleDateString(undefined, { day: "numeric", month: "short" })}</em></li>`;
+  // sprout, frozen since NU7
+  $("sproutZec").textContent = n0(d.sprout.zec) + " ZEC"; $("sproutUsd").textContent = d.sprout.usd ? usd(d.sprout.usd) + " at today's price" : "";
+  // upgrades: the last activations, newest first
+  $("ups").innerHTML = d.upgrades.slice(-5).reverse().map((u, n) => `<li${n ? "" : ' class="next"'}><i></i><span>${u.name}</span><em>block ${n0(u.height)}</em></li>`).join("");
   // shielded share trend (builds up from first run)
   const h = d.history; if (h.length > 1) { const v = h.map(x => x.shielded_share), lo = Math.min(...v), hi = Math.max(...v), X = i => i * 600 / (v.length - 1), Y = s => 72 - (s - lo) / (hi - lo || 1) * 62;
     const p = v.map((s, i) => (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(s).toFixed(1)).join(" ");

@@ -33,7 +33,7 @@ on chain, it reveals nothing about the amount, the payer or the merchant, and th
 ## Pulse
 
 `/pulse` shows the health of Zcash mainnet: how much ZEC is shielded, the value of every pool (Orchard, Sapling, Sprout,
-lockbox, transparent) and its history, the ZEC still in Sprout ahead of NU7, which pools mined the last day of blocks,
+lockbox, transparent) and its history, the ZEC frozen in Sprout since NU7, which pools mined the last 1,100 blocks,
 and the network's pace.
 
 - Data: [zcashexplorer.app](https://mainnet.zcashexplorer.app) (`getblockchaininfo`: value pools, upgrades) and
@@ -63,7 +63,8 @@ build cannot sync a wallet after that.
 
 Settings (environment): `ZC_NETWORK` (`test`|`main`), `ZC_LWD` (light-wallet operator, default `zecrocks`),
 `ZC_PORT`, `ZC_DATA`, `ZC_CONFIRMATIONS` (default 2), `ZC_INVOICE_TTL` (seconds, default 3600), `ZC_LATE_WINDOW` (seconds, default 7 days), `ZC_POLL`,
-`ZC_PUBLIC_URL` (the site's address, for invoice links and link previews), `ZC_PULSE_UPSTREAM` (another Sotto that refreshes Pulse), `ZC_NU7_TARGET`.
+`ZC_PUBLIC_URL` (the site's address, for invoice links and link previews), `ZC_PULSE_UPSTREAM` (another Sotto that refreshes Pulse), `ZC_MAX_MERCHANTS`, `ZC_SIGNUPS_PER_IP_HOUR`,
+`ZC_MAX_WATCHED` (unpaid invoices of the last days one merchant can have, default 2000).
 
 Icons and link preview cards are drawn from `brand/cards.html`; rebuild them with `python3 brand/render.py` (needs Chrome).
 Every invoice shares one preview card, so the amount and label never show up in a chat preview.
@@ -79,7 +80,7 @@ Every invoice shares one preview card, so the amount and label never show up in 
 | GET | `/api/invoices` | `Bearer <api_key>` | the merchant's latest 200 invoices, and `total` |
 | GET | `/api/export` | `Bearer <api_key>` | every invoice and payment, as a CSV file |
 | GET | `/api/alerts` | `Bearer <api_key>` | payments an invoice did not need, and signs that the account is used for more than Sotto |
-| GET | `/api/invoices/<id>` | none | public invoice status (for the payment page) |
+| GET | `/api/invoices/<id>` | none | public invoice status (for the payment page), without the `order_ref` |
 | GET | `/api/health` | none | network, chain tip, last scan |
 | GET | `/api/pulse` | none | the Pulse dashboard data (mainnet) |
 
@@ -94,11 +95,14 @@ any shielded or transparent funds can pay.
 
 Every invoice gets a new address. If one cannot be made, `POST /api/invoices` answers 503 and creates nothing.
 
+To try it out, pay from **another account** than the one behind the key. A payment from an account to itself looks like
+change to the wallet library, so Sotto never sees it.
+
 ### Payment cases
 
 | Case | What Sotto does |
 |---|---|
-| Partial payment | `underpaid`, with the amount received so far; a top-up completes it |
+| Partial payment | `underpaid`, with the amount received so far; a top-up completes it, up to 7 days after the invoice expired |
 | Overpayment | `paid`; `received_zat` is higher than `amount_zat`, there is no separate status |
 | Memo reused on a second invoice | each output counts once, for the invoice the memo names, and only among that merchant's own invoices; the amount always comes from the chain. A memo that disagrees with the address is not flagged |
 | Payment after expiry | credited for 7 days (`ZC_LATE_WINDOW`), not flagged. Later than that it is not credited, and shows as an alert |
@@ -115,7 +119,8 @@ Every invoice gets a new address. If one cannot be made, `POST /api/invoices` an
 
 Any 2xx answer counts as delivered. Anything else is retried for 3 days, with pauses that grow to an hour. An event can
 arrive twice, always with the same `id`, so skip an `id` you have already handled. One invoice's events are sent in order.
-They go only to an https endpoint on a public address, and redirects are not followed: the endpoint must answer itself.
+They go only to an https endpoint on a public address, and redirects are not followed: the endpoint must answer itself,
+and within 10 seconds.
 
 Every call is signed with the merchant's `webhook_secret` (returned at sign-up, and in the dashboard under Settings):
 `Sotto-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. Check it before you trust a call, and refuse
@@ -135,8 +140,9 @@ def from_sotto(secret, header, raw_body):   # raw_body: the bytes as received, b
 `GET /api/export`, or "Download history" in the dashboard, gives every invoice, oldest first, with one row per payment.
 An invoice without a payment has one row; one that was topped up has several, and its `invoice_amount` stands on the first
 row only, so both amount columns add up. `payment_note` marks extra and late payments. Times are UTC, amounts are in ZEC:
-Sotto does not know the price on the day. Text that a spreadsheet would run as a formula gets a leading `'`. Payments that
-belong to no invoice are left out. If the wallet cannot be read, the answer is a 503, never a file with payments missing.
+Sotto does not know the price on the day. Text that a spreadsheet would run as a formula gets a `'` in front. Payments that
+belong to no invoice are left out. A payment that was counted but is not in the wallet right now, while it reads blocks again
+after a reorg, keeps a row that says so. If the wallet cannot be read, the answer is a 503.
 
 ### Alerts
 

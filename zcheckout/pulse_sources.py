@@ -1,7 +1,7 @@
 """Public data sources, fetched server-side and cached so viewers never hit the APIs directly.
 - zcashexplorer.app: getblockchaininfo (value pools, upgrades, chain height)
 - Blockchair: chain stats (price, 24 h activity, mempool, fees, nodes) and per-block guessed miner
-Blockchair's free tier allows ~1440 requests a day: stats every 5 min (288) and the 24 h miner sample every 30 min
+Blockchair's free tier allows ~1440 requests a day: stats every 5 min (288) and the miner sample every 30 min
 (12 pages x 48 = 576) stay well inside it."""
 import json, time, urllib.request
 
@@ -46,7 +46,8 @@ def pool_of(b):
     return "Untagged"
 
 def miners(blocks=1100):
-    """The pool behind each of the last ~24 h of blocks, newest first, 100 per page."""
+    """The pool behind each of the last blocks, newest first, 100 per page. At 25 s a block this is about 8 hours: a whole day
+    would take more requests than the free tier allows."""
     out = []
     for off in range(0, blocks, 100):
         page = get(f"{BC}/blocks?limit=100&offset={off}&s=id(desc)")["data"]

@@ -4,7 +4,7 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&a
 async function api(path, opt = {}) {
   const r = await fetch(path, { ...opt, headers: { "content-type": "application/json", ...(opt.headers || {}) } });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok) throw Object.assign(new Error(j.error || ("HTTP " + r.status)), { status: r.status });
   return j;
 }
 function copyBtn(text) {

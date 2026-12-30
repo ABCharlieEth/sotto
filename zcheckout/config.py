@@ -13,4 +13,5 @@ PUBLIC_URL = os.environ.get("ZC_PUBLIC_URL", "")           # used in links hande
 TICKER = "TAZ" if NETWORK == "test" else "ZEC"
 UFVK_PREFIX = "uviewtest1" if NETWORK == "test" else "uview1"
 MAX_MERCHANTS = int(os.environ.get("ZC_MAX_MERCHANTS", "30"))   # sign-up cap for a public demo
+MAX_WATCHED = int(os.environ.get("ZC_MAX_WATCHED", "2000"))   # unpaid invoices of the last days one merchant can have
 SIGNUPS_PER_IP_HOUR = int(os.environ.get("ZC_SIGNUPS_PER_IP_HOUR", "3"))

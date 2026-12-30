@@ -1,15 +1,25 @@
 """A thin wrapper around zcash-devtool: view-only wallets, sync, and reading received outputs from the wallet DB."""
-import json, os, re, sqlite3, subprocess
+import json, os, re, sqlite3, subprocess, threading, time
 from . import config
 
 def wallet_dir(merchant_id):
     return os.path.join(config.DATA, "wallets", merchant_id)
 
+_locks = {}
+def lock(name): return _locks.setdefault(name, threading.Lock())
+
 def run(*args, timeout=300):
-    p = subprocess.run([config.DEVTOOL, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-    if p.returncode != 0:
-        raise RuntimeError((p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else f"devtool exit {p.returncode}")
-    return p.stdout
+    """One call of the tool. It gives up at once when another call is writing to the same wallet (a sync, or a second
+    invoice at the same moment), so that is tried again for a few seconds."""
+    for pause in (0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
+        try: p = subprocess.run([config.DEVTOOL, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:   # its own text has the whole command in it, a viewing key included
+            raise RuntimeError(f"zcash-devtool took longer than {timeout} s") from None
+        if p.returncode == 0: return p.stdout
+        said = (p.stderr or p.stdout).strip()
+        if pause is None or not re.search(r"database( file| table)? is locked", said): break
+        time.sleep(pause)
+    raise RuntimeError(said.splitlines()[-1] if said else f"devtool exit {p.returncode}")
 
 def tip(merchant_id):
     out = run("wallet", "-w", wallet_dir(merchant_id), "get-info", "-s", config.LWD_SERVER, timeout=60)
@@ -19,14 +29,14 @@ def tip(merchant_id):
 def key_parts(ufvk):
     """The kinds of address a unified full viewing key can make, for example {"Orchard", "Sapling", "Transparent"}, or
     an empty set when it is not such a key. The tool prints the key's own parts next to them: never log its output."""
-    p = subprocess.run([config.DEVTOOL, "inspect", ufvk], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    p = subprocess.run([config.DEVTOOL, "inspect", ufvk], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
     out = p.stdout + p.stderr
     return set(re.findall(r"^   - (\w+)", out, re.M)) if "Unified full viewing key" in out else set()
 
 def init_view_only(merchant_id, name, ufvk, birthday=None):
     args = ["wallet", "-w", wallet_dir(merchant_id), "init-fvk", "--name", name, "--fvk", ufvk, "-s", config.LWD_SERVER]
     if birthday: args += ["--birthday", str(birthday)]
-    run(*args, timeout=180)
+    run(*args, timeout=40)   # the web server in front gives up after 60 s, and then nobody would see the API key
 
 def new_address(merchant_id):
     """A fresh diversified Unified Address for the merchant's account: one per invoice, so a payment is matched
@@ -35,13 +45,13 @@ def new_address(merchant_id):
     # every invoice address under the transparent gap limit, which blocks once a few invoices expire unpaid (found on
     # mainnet, 2026-10-12). Shielded diversified addresses have no such limit, and a payment-only address has no
     # business being transparent
-    out = run("wallet", "-w", wallet_dir(merchant_id), "generate-address", timeout=60)
+    with lock(merchant_id): out = run("wallet", "-w", wallet_dir(merchant_id), "generate-address", timeout=30)
     m = re.findall(r"\b(u(?:test)?1[0-9a-z]{100,})\b", out)
     if not m: raise RuntimeError("no address")
     return m[-1]
 
 def first_address(merchant_id):
-    out = run("wallet", "-w", wallet_dir(merchant_id), "list-addresses", timeout=60)
+    out = run("wallet", "-w", wallet_dir(merchant_id), "list-addresses", timeout=10)
     m = re.findall(r"\b(u(?:test)?1[0-9a-z]{100,})\b", out)
     if not m: raise RuntimeError("no address")
     return m[0]
@@ -70,26 +80,38 @@ def _read(merchant_id, *queries):
 
 def _txid(b): return bytes(b)[::-1].hex() if isinstance(b, (bytes, bytearray)) else str(b)
 
+RECEIVED = """SELECT o.txid, o.output_pool, o.output_index, o.value, o.memo, o.to_address, t.mined_height, t.block_time
+                FROM v_tx_outputs o JOIN v_transactions t ON t.txid = o.txid
+               WHERE o.to_account_uuid IS NOT NULL AND o.is_change = 0"""
+MOVES = ("SELECT txid, mined_height, block_time, account_balance_delta, fee_paid, spent_note_count FROM v_transactions WHERE mined_height IS NOT NULL",
+         """SELECT txid, value, to_account_uuid IS NULL,
+                   is_change OR from_account_uuid IS NOT NULL OR (to_address IS NULL AND output_pool <> 0) FROM v_tx_outputs""")
+SYNCED = ("SELECT 1 FROM scan_queue WHERE priority > 10 LIMIT 1",   # 10: scanned
+          "SELECT time FROM blocks ORDER BY height DESC LIMIT 1")
+
 def received(merchant_id):
     """Every non-change output received by the merchant's account: txid, pool, index, value, memo, address, height, and
     the time of its block."""
-    rows, = _read(merchant_id, """SELECT o.txid, o.output_pool, o.output_index, o.value, o.memo, o.to_address, t.mined_height, t.block_time
-                                    FROM v_tx_outputs o JOIN v_transactions t ON t.txid = o.txid
-                                   WHERE o.to_account_uuid IS NOT NULL AND o.is_change = 0""")
+    return _received(*_read(merchant_id, RECEIVED))
+
+def history(merchant_id):
+    """(synced to, received, moved out), all from the same moment: a sync between two reads could show a spend without the
+    sale that paid for it. "Synced to" is the time of the newest block this wallet has read, or None while blocks in
+    between are still missing: until then a spend can look like one of unknown money."""
+    gaps, newest, rows, txs, outputs = _read(merchant_id, *SYNCED, RECEIVED, *MOVES)
+    return (newest[0][0] if newest and not gaps else None), _received(rows), _moved_out(txs, outputs)
+
+def _received(rows):
     return [{"txid": _txid(txid), "pool": pool, "index": idx, "value": int(value), "memo": memo_text(memo or b""),
              "address": addr, "height": h, "time": at} for txid, pool, idx, value, memo, addr, h, at in rows]
 
-def moved_out(merchant_id):
+def _moved_out(txs, outputs):
     """Every mined transaction in which the account's own money left it: txid, value without the fee, height, time, and
     "older" when that money was there before this wallet started looking.
 
     The wallet links a spend to a note it knows. Notes from before its first block are unknown to it, so spending them
     shows only as change that comes back (an output on the account's internal address, which has no address to report)
     and as sent outputs recovered with the viewing key."""
-    txs, outputs = _read(merchant_id,
-        "SELECT txid, mined_height, block_time, account_balance_delta, fee_paid, spent_note_count FROM v_transactions WHERE mined_height IS NOT NULL",
-        """SELECT txid, value, to_account_uuid IS NULL,
-                  is_change OR from_account_uuid IS NOT NULL OR (to_address IS NULL AND output_pool <> 0) FROM v_tx_outputs""")
     sent, ours = {}, set()
     for txid, value, leaves, own in outputs:
         if own: ours.add(txid)
@@ -101,10 +123,3 @@ def moved_out(merchant_id):
         if spent and value <= 0: continue             # money moved inside the account, only the fee left
         out.append({"txid": _txid(txid), "value": value, "height": h, "time": at, "older": not spent})
     return out
-
-def synced_to(merchant_id):
-    """The time of the newest block this wallet has read, or None while blocks in between are still missing: until then
-    a spend can look like one of unknown money."""
-    gaps, newest = _read(merchant_id, "SELECT 1 FROM scan_queue WHERE priority > 10 LIMIT 1",   # 10: scanned
-                         "SELECT time FROM blocks ORDER BY height DESC LIMIT 1")
-    return newest[0][0] if newest and not gaps else None

@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sotto Pulse: the Zcash network, live</title>
-<meta name="description" content="Live health of the Zcash network: shielded share, value pools, Sprout sunset, mining concentration.">
+<meta name="description" content="Live health of the Zcash network: shielded share, value pools, mining concentration.">
 <link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#f3efe6" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f0e13" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="__ORIGIN__/pulse"><meta property="og:url" content="__ORIGIN__/pulse">
 <meta property="og:type" content="website"><meta property="og:site_name" content="Sotto">
 <meta property="og:title" content="Sotto Pulse: the Zcash network, live">
-<meta property="og:description" content="Shielded share, value pools, the Sprout sunset and who mines the blocks, on one live page.">
+<meta property="og:description" content="Shielded share, value pools and who mines the blocks, on one live page.">
 <meta property="og:image" content="__ORIGIN__/og/pulse.png"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Sotto Pulse: the Zcash network, live.">
 <meta name="twitter:card" content="summary_large_image">
@@ -20,7 +20,7 @@
   <section class="kpis">
     <div class="kpi"><span>ZEC</span><b id="price">...</b><em id="chg"></em></div>
     <div class="kpi accent"><span>Shielded</span><b id="share">...</b><em id="shieldedZec"></em></div>
-    <div class="kpi"><span>Top pool, 24 h</span><b id="nk">...</b><em id="nkNote"></em></div>
+    <div class="kpi"><span>Top mining pool</span><b id="nk">...</b><em id="nkNote"></em></div>
     <div class="kpi"><span>Block time</span><b id="bt">...</b><em id="b24"></em></div>
   </section>
 
@@ -33,14 +33,13 @@
 
   <section class="grid2">
     <div class="card sunset">
-      <div class="head"><h2>Sprout sunset</h2><span class="sub">NU7</span></div>
+      <div class="head"><h2>Frozen in Sprout</h2><span class="sub">since NU7</span></div>
       <div class="big" id="sproutZec">...</div>
       <div class="usd" id="sproutUsd"></div>
-      <div class="count"><b id="days">...</b><span>days to NU7 target</span></div>
-      <div class="bar"><i id="dayBar"></i></div>
+      <p class="why">NU7 ended the old transaction format, the only one that could spend from Zcash's first shielded pool. <a href="https://zips.z.cash/zip-2003">ZIP 2003</a></p>
     </div>
     <div class="card">
-      <div class="head"><h2>Mining, last 24 h</h2><span class="sub" id="minedBlocks"></span></div>
+      <div class="head"><h2>Mining</h2><span class="sub" id="minedBlocks"></span></div>
       <ol class="miners" id="miners"></ol>
     </div>
   </section>

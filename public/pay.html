@@ -34,9 +34,10 @@
 <script src="/common.js"></script><script src="/vendor/qrcode.js"></script>
 <script>
 const ID = location.pathname.split("/").pop();
-const TXT = { open: "Waiting for payment", seen: "Payment received, confirming", paid: "Paid", expired: "Expired", underpaid: "Partly paid" };
+const TXT = { open: "Waiting for payment", seen: "Payment received, confirming", paid: "Paid", expired: "Expired. If you have just paid, this page updates by itself.", underpaid: "Partly paid" };
 let drawn = false;
 async function tick() {
+  let again = 5000;
   try {
     const i = await api("/api/invoices/" + encodeURIComponent(ID));
     $("label").textContent = i.label || "Invoice " + i.id;
@@ -52,8 +53,12 @@ async function tick() {
     $("txrow").hidden = !i.txid; if (i.txid) $("tx").textContent = i.txid.slice(0, 18) + "...";
     const done = i.status === "paid" || i.status === "expired";
     $("qr").style.opacity = done ? .25 : 1; $("wallet").hidden = done;
-    if (!done) setTimeout(tick, 5000);
-  } catch (x) { $("label").textContent = x.message; }
+    again = i.status === "paid" ? 0 : i.status === "expired" ? 20000 : 5000;   // a late payment still counts, so keep looking
+  } catch (x) {
+    if (x.status === 404) { again = 0; $("label").textContent = "This payment link does not exist, or its shop has closed."; }
+    else if (!drawn) $("label").textContent = "Cannot load the invoice right now. Trying again...";
+  }
+  if (again) setTimeout(tick, again);
 }
 tick();
 </script>
