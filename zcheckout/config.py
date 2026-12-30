@@ -11,7 +11,8 @@ LATE_WINDOW = int(os.environ.get("ZC_LATE_WINDOW", str(7 * 24 * 3600)))   # seco
 POLL = int(os.environ.get("ZC_POLL", "15"))                 # seconds between wallet syncs
 PUBLIC_URL = os.environ.get("ZC_PUBLIC_URL", "")           # used in links handed to merchants
 TICKER = "TAZ" if NETWORK == "test" else "ZEC"
-UFVK_PREFIX = "uviewtest1" if NETWORK == "test" else "uview1"
+# how a unified full viewing key starts: ZIP 316 Revision 0, and Revision 2
+UFVK_PREFIXES = ("uviewtest1", "uvftest1") if NETWORK == "test" else ("uview1", "uvf1")
 MAX_MERCHANTS = int(os.environ.get("ZC_MAX_MERCHANTS", "30"))   # sign-up cap for a public demo
 MAX_WATCHED = int(os.environ.get("ZC_MAX_WATCHED", "2000"))   # unpaid invoices of the last days one merchant can have
 SIGNUPS_PER_IP_HOUR = int(os.environ.get("ZC_SIGNUPS_PER_IP_HOUR", "3"))

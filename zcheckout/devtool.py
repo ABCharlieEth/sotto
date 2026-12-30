@@ -41,11 +41,10 @@ def init_view_only(merchant_id, name, ufvk, birthday=None):
 def new_address(merchant_id):
     """A fresh diversified Unified Address for the merchant's account: one per invoice, so a payment is matched
     by the address it arrived at even when the payer's wallet drops the memo."""
-    # shielded receivers only, which is what the tool makes when no pool is named: a transparent component would put
-    # every invoice address under the transparent gap limit, which blocks once a few invoices expire unpaid (found on
-    # mainnet, 2026-10-12). Shielded diversified addresses have no such limit, and a payment-only address has no
-    # business being transparent
-    with lock(merchant_id): out = run("wallet", "-w", wallet_dir(merchant_id), "generate-address", timeout=30)
+    # an Orchard receiver and no other, so every invoice can be paid from the same funds and is paid into the same pool.
+    # Every diversifier is good for Orchard, while Sapling takes about half of them. A transparent receiver would put the
+    # invoices under the transparent gap limit, which blocks once a few of them expire unpaid (found on mainnet, 2026-10-12)
+    with lock(merchant_id): out = run("wallet", "-w", wallet_dir(merchant_id), "generate-address", "--pool", "orchard", timeout=30)
     m = re.findall(r"\b(u(?:test)?1[0-9a-z]{100,})\b", out)
     if not m: raise RuntimeError("no address")
     return m[-1]

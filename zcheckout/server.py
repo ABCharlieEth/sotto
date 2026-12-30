@@ -122,14 +122,14 @@ class H(BaseHTTPRequestHandler):
             SIGNUPS[ip].append(now)
             name = str(b.get("name") or "").strip()[:60]; ufvk = str(b.get("ufvk") or "").strip()
             hook = str(b.get("webhook") or "").strip()[:300] or None
-            if not name or not re.fullmatch(re.escape(config.UFVK_PREFIX) + r"[0-9a-z]{100,2000}", ufvk):
-                return self.send(400, {"error": f"name and a {config.UFVK_PREFIX}... unified full viewing key are required"})
+            if not name or not re.fullmatch("(" + "|".join(config.UFVK_PREFIXES) + r")[0-9a-z]{100,2000}", ufvk):
+                return self.send(400, {"error": f"name and a unified full viewing key ({'... or '.join(config.UFVK_PREFIXES)}...) are required"})
             if hook and not hook.startswith("https://"): return self.send(400, {"error": "webhook must be https"})
             # An invoice must be payable from any funds. Since NU8 no new value may enter Sapling (ZIP 219), so an address
             # needs an Orchard receiver, and it only has one if the key has an Orchard part
             try: parts = devtool.key_parts(ufvk)
             except Exception: return self.send(503, {"error": "the viewing key could not be checked, please try again"})
-            if not parts: return self.send(400, {"error": "this is not a valid unified full viewing key, please copy it again"})
+            if not parts: return self.send(400, {"error": "This viewing key cannot be read. Please copy it again. If that does not help, it is in a newer format than Sotto knows."})
             if "Orchard" not in parts:
                 return self.send(400, {"error": "This viewing key has no Orchard part, so most customers could not pay your invoices. "
                                                 "Make a new account in a wallet that supports Orchard, and use the key of that account."})

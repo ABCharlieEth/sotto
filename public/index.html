@@ -28,7 +28,7 @@
     </div>
     <article class="card">
       <h2>Start accepting ZEC</h2>
-      <p class="muted">Paste the unified full viewing key of the wallet account that will receive payments. It starts with <span class="mono" id="pfx">uview1</span>.</p>
+      <p class="muted">Paste the unified full viewing key of the wallet account that will receive payments. It starts with <span class="mono" id="pfx">uview1</span> or <span class="mono" id="pfx2">uvf1</span>.</p>
       <form id="signup">
         <h3 class="scope-t">Before you paste your key</h3>
         <dl class="scope">
@@ -57,7 +57,7 @@
 <footer class="foot">Open source on <a href="https://github.com/ABCharlieEth/sotto">GitHub</a>. Payments are detected with zcash-devtool against a public light-wallet server.<br>Contact: <a href="https://x.com/ABCharlieEth">@ABCharlieEth</a> on X. Sotto has no token. Any Sotto coin is not us.</footer>
 <script src="/common.js"></script>
 <script>
-api("/api/health").then(h => { $("pfx").textContent = h.network === "main" ? "uview1" : "uviewtest1"; $("ufvk").placeholder = $("pfx").textContent + "..."; });
+api("/api/health").then(h => { if (h.network !== "main") { $("pfx").textContent = "uviewtest1"; $("pfx2").textContent = "uvftest1"; } $("ufvk").placeholder = $("pfx").textContent + "..."; });
 $("signup").onsubmit = async e => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true; $("go").textContent = "Checking your key...";
   try {

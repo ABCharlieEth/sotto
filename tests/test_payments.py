@@ -7,12 +7,14 @@ os.environ.pop("ZC_CONFIRMATIONS", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from unittest import mock
 from zcheckout import config, db, devtool, records, server, watcher
+config.DATA = TMP.name   # also when another test file has loaded the settings first: these tests empty every table
 
 DAY = 86400
 SYNC, RECEIVED, HISTORY, POST = devtool.sync, devtool.received, devtool.history, watcher._post   # the tests below replace them
 
 class Payments(unittest.TestCase):
     def setUp(self):
+        assert config.DATA == TMP.name and (db._c is None or TMP.name in db._c.execute("PRAGMA database_list").fetchone()[2])
         for t in ("webhook_events", "seen_outputs", "invoices", "merchants", "wallet_removals"): db.x("DELETE FROM " + t)
         self.chain, self.tip, self.calls, self.sent, self.shop_up, self.out, self.synced = {}, 100, [], [], True, [], 1000
         devtool.sync = lambda m: None
@@ -283,23 +285,24 @@ class Payments(unittest.TestCase):
         db.x("UPDATE merchants SET webhook_secret=NULL"); db._upgrade(db.db())
         self.assertTrue(db.q("SELECT * FROM merchants", one=True)["webhook_secret"].startswith("zcw_"))
 
-    def sign_up(self, parts):
+    def sign_up(self, parts, prefix=config.UFVK_PREFIXES[0]):
         made = []; server.SIGNUPS.clear()
         with mock.patch.multiple(devtool, key_parts=mock.Mock(side_effect=[parts]), first_address=lambda m: "first",
                                  init_view_only=lambda mid, *a: made.append(mid)):
-            status, answer = self.ask("POST", "/api/merchants", "", {"name": "Shop", "ufvk": config.UFVK_PREFIX + "q" * 200})
+            status, answer = self.ask("POST", "/api/merchants", "", {"name": "Shop", "ufvk": prefix + "q" * 200})
         self.assertEqual(len(made), 1 if status == 201 else 0)   # a refused key never reaches a wallet
         return status, answer.get("error", "")
 
     def test_sign_up_needs_a_key_with_an_orchard_part(self):
         self.assertEqual(self.sign_up({"Orchard", "Sapling", "Transparent"})[0], 201)
         self.assertEqual(self.sign_up({"Orchard"})[0], 201)
+        self.assertEqual(self.sign_up({"Orchard", "Sapling", "Unknown"}, "uvftest1")[0], 201); self.assertEqual(self.sign_up({"Orchard"}, "uivktest1")[0], 400)
         for parts, status, says in (({"Sapling"}, 400, "Orchard"), ({"Sapling", "Transparent"}, 400, "Orchard"),
-                                    (set(), 400, "not a valid"), (RuntimeError("q" * 200), 503, "try again")):
+                                    (set(), 400, "cannot be read"), (RuntimeError("q" * 200), 503, "try again")):
             got = self.sign_up(parts); self.assertEqual(got[0], status); self.assertIn(says, got[1]); self.assertNotIn("qqq", got[1])
 
     def test_a_failed_sign_up_leaves_no_viewing_key(self):
-        server.SIGNUPS.clear(); made = []; key = config.UFVK_PREFIX + "q" * 200
+        server.SIGNUPS.clear(); made = []; key = config.UFVK_PREFIXES[0] + "q" * 200
         def broken(mid): raise RuntimeError(key + " is broken")
         with mock.patch.multiple(devtool, key_parts=lambda k: {"Orchard"}, init_view_only=lambda mid, *a: made.append(self.wallet(mid)), first_address=broken), \
              contextlib.redirect_stdout(io.StringIO()) as log:
@@ -402,7 +405,7 @@ class Tool(unittest.TestCase):
 
     def test_an_address_is_new_or_an_error(self):
         a = "utest1" + "q" * 120
-        self.tool(f"echo '     Address: {a}'"); self.assertEqual(devtool.new_address("M"), a)
+        self.tool(f"""case "$*" in *"--pool orchard"*) echo '     Address: {a}';; esac"""); self.assertEqual(devtool.new_address("M"), a)
         self.tool("echo 'Account 1'"); self.assertRaises(RuntimeError, devtool.new_address, "M")
         busy = os.path.join(TMP.name, "busy"); open(busy, "w").close()   # another call is writing: the next try works
         self.tool(f"""if [ -e {busy} ]; then rm {busy}; echo 'Error: database file is locked' >&2; exit 1; fi; echo '     Address: {a}'"""); self.assertEqual(devtool.new_address("M"), a)

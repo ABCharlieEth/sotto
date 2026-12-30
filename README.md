@@ -25,7 +25,7 @@ Sotto instance: scanned from the invoice QR, sent shielded, detected within one 
 confirmations. The transaction is
 [`a0d1b29acb1888f5d3fa95ef1f73929ed6310eb8cc8241904a033dfcd3a90230`](https://mainnet.zcashexplorer.app/transactions/a0d1b29acb1888f5d3fa95ef1f73929ed6310eb8cc8241904a033dfcd3a90230)
 on chain, it reveals nothing about the amount, the payer or the merchant, and that is the point.
-- **Private**: shielded (Orchard/Sapling) payments; one address per invoice, so payments are matched even if a wallet
+- **Private**: shielded payments; one address per invoice, so payments are matched even if a wallet
   drops the memo.
 - **No dependencies**: Python 3 standard library. Wallet scanning uses
   [zcash-devtool](https://github.com/zcash/zcash-devtool) against a public light-wallet server.
@@ -90,8 +90,11 @@ Invoice status: `open` -> `seen` (in a block) -> `paid` (confirmed), or `underpa
 
 The key must have an **Orchard** part; sign-up refuses one without it. Since NU8 no new value may enter the Sapling pool
 ([ZIP 219](https://zips.z.cash/zip-0219)), so an address with only a Sapling receiver can be paid from Sapling funds and
-nothing else, and most customers could not pay. With an Orchard part, every invoice address has an Orchard receiver, which
-any shielded or transparent funds can pay.
+nothing else, and most customers could not pay. Every invoice address has an Orchard
+receiver and no other: any shielded or transparent funds can pay it, and the payment lands in the Ironwood pool.
+
+Both encodings of [ZIP 316](https://zips.z.cash/zip-0316) are read: Revision 0 (`uview1...`) and Revision 2 (`uvf1...`), where
+the key may have a post-quantum part as well.
 
 Every invoice gets a new address. If one cannot be made, `POST /api/invoices` answers 503 and creates nothing.
 
@@ -172,6 +175,9 @@ yours to expire. A viewing key cannot be revoked, so anyone who kept a copy of i
 ```sh
 python3 -m unittest discover tests
 ```
+
+With `ZC_DEVTOOL` set to a build of zcash-devtool, this also checks the keys and addresses of that build. Run it before you
+move to another commit; it needs a network connection.
 
 ## License
 
