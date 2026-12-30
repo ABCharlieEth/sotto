@@ -5,10 +5,11 @@ TMP = tempfile.TemporaryDirectory()
 os.environ["ZC_DATA"] = TMP.name
 os.environ.pop("ZC_CONFIRMATIONS", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from zcheckout import db, devtool, server, watcher
+from unittest import mock
+from zcheckout import config, db, devtool, server, watcher
 
 DAY = 86400
-RECEIVED, MOVED_OUT, SYNCED_TO = devtool.received, devtool.moved_out, devtool.synced_to   # the tests below replace them
+SYNC, RECEIVED, MOVED_OUT, SYNCED_TO = devtool.sync, devtool.received, devtool.moved_out, devtool.synced_to   # the tests below replace them
 
 class Payments(unittest.TestCase):
     def setUp(self):
@@ -157,16 +158,16 @@ class Payments(unittest.TestCase):
         self.assertEqual(v1, hmac.new(b"secret-M", at.encode() + b"." + body, hashlib.sha256).hexdigest())
         self.assertLess(abs(time.time() - int(at)), 5)
 
-    def ask_raw(self, method, path, key):
+    def ask_raw(self, method, path, key, body=None):
         s = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H); threading.Thread(target=s.serve_forever, daemon=True).start()
         try:
             c = http.client.HTTPConnection(*s.server_address, timeout=5)
-            c.request(method, path, headers={"authorization": "Bearer " + key}); r = c.getresponse()
+            c.request(method, path, body=body and json.dumps(body), headers={"authorization": "Bearer " + key}); r = c.getresponse()
             return r.status, r.read(), r.headers
         finally: c.close(); s.shutdown(); s.server_close()
 
-    def ask(self, method, path, key):
-        status, raw, _ = self.ask_raw(method, path, key); return status, json.loads(raw)
+    def ask(self, method, path, key, body=None):
+        status, raw, _ = self.ask_raw(method, path, key, body); return status, json.loads(raw)
 
     def wallet(self, mid):
         d = devtool.wallet_dir(mid); os.makedirs(d, exist_ok=True)
@@ -280,8 +281,55 @@ class Payments(unittest.TestCase):
         db.x("UPDATE merchants SET webhook_secret=NULL"); db._upgrade(db.db())
         self.assertTrue(db.q("SELECT * FROM merchants", one=True)["webhook_secret"].startswith("zcw_"))
 
+    def sign_up(self, parts):
+        made = []; server.SIGNUPS.clear()
+        with mock.patch.multiple(devtool, key_parts=mock.Mock(side_effect=[parts]), first_address=lambda m: "first",
+                                 init_view_only=lambda mid, *a: made.append(mid)):
+            status, answer = self.ask("POST", "/api/merchants", "", {"name": "Shop", "ufvk": config.UFVK_PREFIX + "q" * 200})
+        self.assertEqual(len(made), 1 if status == 201 else 0)   # a refused key never reaches a wallet
+        return status, answer.get("error", "")
+
+    def test_sign_up_needs_a_key_with_an_orchard_part(self):
+        self.assertEqual(self.sign_up({"Orchard", "Sapling", "Transparent"})[0], 201)
+        self.assertEqual(self.sign_up({"Orchard"})[0], 201)
+        for parts, status, says in (({"Sapling"}, 400, "Orchard"), ({"Sapling", "Transparent"}, 400, "Orchard"),
+                                    (set(), 400, "not a valid"), (RuntimeError("q" * 200), 503, "try again")):
+            got = self.sign_up(parts); self.assertEqual(got[0], status); self.assertIn(says, got[1]); self.assertNotIn("qqq", got[1])
+
+    def test_no_invoice_without_its_own_address(self):
+        order = {"amount": "0.1"}
+        with mock.patch.object(devtool, "new_address", return_value="its-own"):
+            status, made = self.ask("POST", "/api/invoices", "key-M", order); self.assertEqual((status, made["address"]), (201, "its-own"))
+        with mock.patch.object(devtool, "new_address", side_effect=RuntimeError("no address at this index")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.ask("POST", "/api/invoices", "key-M", order)[0], 503)
+        self.assertEqual(self.rows()["invoices"], 1)
+
+class Tool(unittest.TestCase):
+    """The calls to zcash-devtool, with a small script in its place."""
+    def tool(self, script):
+        path = os.path.join(TMP.name, "tool")
+        with open(path, "w") as f: f.write("#!/bin/sh\n" + script)
+        os.chmod(path, 0o755); p = mock.patch.object(config, "DEVTOOL", path); p.start(); self.addCleanup(p.stop)
+
+    def test_the_parts_of_a_key(self):
+        self.tool("""printf 'Unified full viewing key\\n - Network: main\\n - Items:\\n   - Orchard (uview1abc)\\n   - Sapling (zxviews1abc)\\n   - Transparent P2PKH\\n     - Payload: 00\\n' >&2""")
+        self.assertEqual(devtool.key_parts("k"), {"Orchard", "Sapling", "Transparent"})
+        self.tool("""printf 'Unified incoming viewing key\\n - Items:\\n   - Orchard (uivk1abc)\\n' >&2""")
+        self.assertEqual(devtool.key_parts("k"), set())
+
+    def test_an_address_is_new_or_an_error(self):
+        a = "utest1" + "q" * 120
+        self.tool(f"echo '     Address: {a}'"); self.assertEqual(devtool.new_address("M"), a)
+        self.tool("echo 'Account 1'"); self.assertRaises(RuntimeError, devtool.new_address, "M")
+        self.tool("echo 'Error: no address at this index' >&2; exit 1"); self.assertRaisesRegex(RuntimeError, "no address at this index", devtool.new_address, "M")
+
+    def test_unread_memos_are_reported_and_do_not_stop_the_scan(self):
+        self.tool("""case "$*" in *enhance*) echo 'Error: unknown branch id' >&2; exit 1;; esac""")
+        with contextlib.redirect_stdout(io.StringIO()) as log: SYNC("M")
+        self.assertIn("unknown branch id", log.getvalue())
+
 class Wallet(unittest.TestCase):
-    """Reading the wallet database, on a small copy of the views zcash_client_sqlite 0.22 gives."""
+    """Reading the wallet database, on a small copy of the views zcash_client_sqlite 0.24 gives."""
     def test_reading_the_wallet(self):
         d = devtool.wallet_dir("W"); os.makedirs(d, exist_ok=True); c = sqlite3.connect(os.path.join(d, "data.sqlite")); self.addCleanup(c.close)
         c.executescript("""CREATE TABLE v_transactions (txid, mined_height, block_time, account_balance_delta, fee_paid, spent_note_count);

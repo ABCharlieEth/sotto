@@ -47,16 +47,19 @@ and the network's pace.
 ## Run
 
 ```sh
-# 1. build zcash-devtool (Rust)
-git clone https://github.com/zcash/zcash-devtool && cd zcash-devtool && cargo build --release
-# Sotto asks it for shielded-only invoice addresses (a --shielded-only flag on wallet generate-address):
-#   git am ../patches/zcash-devtool-shielded-only.patch   # the one small patch, carried in this repo
-# On an unpatched build Sotto still runs, but every invoice reuses the merchant's first address and
-# payments are matched by memo and amount alone.
+# 1. build zcash-devtool (Rust), at the commit Sotto is tested with
+git clone https://github.com/zcash/zcash-devtool && cd zcash-devtool
+git checkout 893474a63ff70faa60d9f4073fdcc22546a84226 && cargo build --release --locked && cd ..
 # 2. run the checkout
 ZC_NETWORK=test ZC_DEVTOOL=/path/to/zcash-devtool/target/release/zcash-devtool python3 -m zcheckout.server
 # open http://127.0.0.1:8920
 ```
+
+**Keep to that commit.** The tool decides which receivers an invoice address carries and which transactions can be read, so
+another commit can change both. It has to be newer than the network's last upgrade (this one knows NU8): an older one still
+reads blocks, but not the memos in new transactions, and the log then says `memos not read`. After changing the tool, stop
+Sotto, copy `ZC_DATA`, and run `zcash-devtool wallet -w <folder> upgrade` for each folder in `ZC_DATA/wallets`; an older
+build cannot sync a wallet after that.
 
 Settings (environment): `ZC_NETWORK` (`test`|`main`), `ZC_LWD` (light-wallet operator, default `zecrocks`),
 `ZC_PORT`, `ZC_DATA`, `ZC_CONFIRMATIONS` (default 2), `ZC_INVOICE_TTL` (seconds, default 3600), `ZC_LATE_WINDOW` (seconds, default 7 days), `ZC_POLL`,
@@ -81,6 +84,15 @@ Every invoice shares one preview card, so the amount and label never show up in 
 | GET | `/api/pulse` | none | the Pulse dashboard data (mainnet) |
 
 Invoice status: `open` -> `seen` (in a block) -> `paid` (confirmed), or `underpaid` / `expired`.
+
+### Viewing keys
+
+The key must have an **Orchard** part; sign-up refuses one without it. Since NU8 no new value may enter the Sapling pool
+([ZIP 219](https://zips.z.cash/zip-0219)), so an address with only a Sapling receiver can be paid from Sapling funds and
+nothing else, and most customers could not pay. With an Orchard part, every invoice address has an Orchard receiver, which
+any shielded or transparent funds can pay.
+
+Every invoice gets a new address. If one cannot be made, `POST /api/invoices` answers 503 and creates nothing.
 
 ### Payment cases
 

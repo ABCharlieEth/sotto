@@ -16,6 +16,13 @@ def tip(merchant_id):
     d = json.loads(out[out.index("{"):])
     return int(d.get("chain_tip_height") or d.get("chainTipHeight"))
 
+def key_parts(ufvk):
+    """The kinds of address a unified full viewing key can make, for example {"Orchard", "Sapling", "Transparent"}, or
+    an empty set when it is not such a key. The tool prints the key's own parts next to them: never log its output."""
+    p = subprocess.run([config.DEVTOOL, "inspect", ufvk], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    out = p.stdout + p.stderr
+    return set(re.findall(r"^   - (\w+)", out, re.M)) if "Unified full viewing key" in out else set()
+
 def init_view_only(merchant_id, name, ufvk, birthday=None):
     args = ["wallet", "-w", wallet_dir(merchant_id), "init-fvk", "--name", name, "--fvk", ufvk, "-s", config.LWD_SERVER]
     if birthday: args += ["--birthday", str(birthday)]
@@ -24,13 +31,14 @@ def init_view_only(merchant_id, name, ufvk, birthday=None):
 def new_address(merchant_id):
     """A fresh diversified Unified Address for the merchant's account: one per invoice, so a payment is matched
     by the address it arrived at even when the payer's wallet drops the memo."""
-    # shielded receivers only: a transparent component would put every invoice address under the transparent
-    # gap limit, which blocks once a few invoices expire unpaid (found on mainnet, 2026-10-12). Shielded
-    # diversified addresses have no such limit, and a payment-only address has no business being transparent
-    out = run("wallet", "-w", wallet_dir(merchant_id), "generate-address", "--shielded-only", timeout=60)
+    # shielded receivers only, which is what the tool makes when no pool is named: a transparent component would put
+    # every invoice address under the transparent gap limit, which blocks once a few invoices expire unpaid (found on
+    # mainnet, 2026-10-12). Shielded diversified addresses have no such limit, and a payment-only address has no
+    # business being transparent
+    out = run("wallet", "-w", wallet_dir(merchant_id), "generate-address", timeout=60)
     m = re.findall(r"\b(u(?:test)?1[0-9a-z]{100,})\b", out)
-    if m: return m[-1]
-    return first_address(merchant_id)
+    if not m: raise RuntimeError("no address")
+    return m[-1]
 
 def first_address(merchant_id):
     out = run("wallet", "-w", wallet_dir(merchant_id), "list-addresses", timeout=60)
@@ -40,8 +48,10 @@ def first_address(merchant_id):
 
 def sync(merchant_id):
     run("wallet", "-w", wallet_dir(merchant_id), "sync", "-s", config.LWD_SERVER, timeout=600)
-    try: run("wallet", "-w", wallet_dir(merchant_id), "enhance", "-s", config.LWD_SERVER, timeout=300)   # full txs, for memos
-    except Exception: pass
+    # full transactions, for memos. A payment is still found by its address without them, so this never stops a scan, but
+    # it must not fail unseen: a tool older than the network's last upgrade reads blocks and fails only here
+    try: run("wallet", "-w", wallet_dir(merchant_id), "enhance", "-s", config.LWD_SERVER, timeout=300)
+    except Exception as e: print(f"memos not read for merchant {merchant_id}: {str(e)[:300]}", flush=True)
 
 def memo_text(b):
     """ZIP 302: a text memo starts with a byte <= 0xF4 and is zero-padded UTF-8."""

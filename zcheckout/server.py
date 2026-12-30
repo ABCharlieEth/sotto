@@ -117,6 +117,14 @@ class H(BaseHTTPRequestHandler):
             if not name or not re.fullmatch(re.escape(config.UFVK_PREFIX) + r"[0-9a-z]{100,2000}", ufvk):
                 return self.send(400, {"error": f"name and a {config.UFVK_PREFIX}... unified full viewing key are required"})
             if hook and not hook.startswith("https://"): return self.send(400, {"error": "webhook must be https"})
+            # An invoice must be payable from any funds. Since NU8 no new value may enter Sapling (ZIP 219), so an address
+            # needs an Orchard receiver, and it only has one if the key has an Orchard part
+            try: parts = devtool.key_parts(ufvk)
+            except Exception: return self.send(503, {"error": "the viewing key could not be checked, please try again"})
+            if not parts: return self.send(400, {"error": "this is not a valid unified full viewing key, please copy it again"})
+            if "Orchard" not in parts:
+                return self.send(400, {"error": "This viewing key has no Orchard part, so most customers could not pay your invoices. "
+                                                "Make a new account in a wallet that supports Orchard, and use the key of that account."})
             mid = new_id(12); key = "zck_" + secrets.token_urlsafe(24)
             try:
                 devtool.init_view_only(mid, name, ufvk)
@@ -140,7 +148,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "amount in ZEC, up to 8 decimals"})
             iid = new_id(10); now = int(time.time())
             try: addr = devtool.new_address(m["id"])
-            except Exception: addr = m["address"]
+            except Exception as e:   # never another address in its place: the shop would share a link that may not be payable
+                print(f"no invoice address for merchant {m['id']}: {str(e)[:300]}", flush=True)
+                return self.send(503, {"error": "No address could be made for this invoice, so it was not created. Please try again."})
             db.x("INSERT INTO invoices (id, merchant_id, label, order_ref, amount_zat, address, memo, created, expires) VALUES (?,?,?,?,?,?,?,?,?)",
                  (iid, m["id"], str(b.get("label") or "")[:80] or None, str(b.get("order_ref") or "")[:80] or None,
                   zat, addr, "zc:" + iid, now, now + config.INVOICE_TTL))
