@@ -17,16 +17,31 @@ def _db():
     c.execute("CREATE TABLE IF NOT EXISTS snap (t INTEGER PRIMARY KEY, height INTEGER, supply REAL, pools TEXT, price REAL)")
     return c
 
+def _save(chain):
+    """One row per half hour. Merchants' records use its price, so the first one stays, and an old one is not saved as new
+    while the price source is down."""
+    with lock:
+        price = (STATE["stats"] or {}).get("price") if time.time() - STATE["t"].get("stats", 0) < 900 else None
+        H.execute("INSERT INTO snap VALUES (?,?,?,?,?) ON CONFLICT(t) DO UPDATE SET height=excluded.height, supply=excluded.supply, "
+                  "pools=excluded.pools, price=COALESCE(price, excluded.price)",
+                  (int(time.time()) // 1800 * 1800, chain["height"], chain["supply"], json.dumps(chain["pools"]), price)); H.commit()
+
+def usd_at(t):
+    """The price of 1 ZEC in USD at that time: the one saved for that half hour, or else the nearest within an hour. None
+    when there is none, for example from before this Sotto was running."""
+    if not t or not H: return None
+    half = t // 1800 * 1800
+    with lock:
+        r = H.execute("SELECT price FROM snap WHERE price > 0 AND t BETWEEN ? AND ? ORDER BY ABS(t - ?), t LIMIT 1", (half - 3600, half + 3600, half)).fetchone()
+    return r and r[0]
+
 def _refresher(name, fn, every):
     def run():
         while True:
             try:
                 v = fn()
                 with lock: STATE[name] = v; STATE["t"][name] = int(time.time())
-                if name == "chain":
-                    with lock:
-                        H.execute("INSERT OR REPLACE INTO snap VALUES (?,?,?,?,?)", (int(time.time()) // 1800 * 1800, v["height"], v["supply"],
-                                  json.dumps(v["pools"]), (STATE["stats"] or {}).get("price"))); H.commit()
+                if name == "chain": _save(v)
             except Exception:
                 traceback.print_exc()
             time.sleep(every)

@@ -6,7 +6,7 @@ os.environ["ZC_DATA"] = TMP.name
 os.environ.pop("ZC_CONFIRMATIONS", None)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from unittest import mock
-from zcheckout import config, db, devtool, records, server, watcher
+from zcheckout import config, db, devtool, pulse, records, server, watcher
 config.DATA = TMP.name   # also when another test file has loaded the settings first: these tests empty every table
 
 DAY = 86400
@@ -218,6 +218,30 @@ class Payments(unittest.TestCase):
         self.assertEqual({(x["invoice"], x["txid"], x["payment_note"][:4]) for x in r if x["invoice"] != "A"}, {("B", "", ""), ("C", "t4", "late")})
         self.assertEqual((r[0]["invoice"], r[0]["label"], r[0]["order_ref"]), ("A", "กาแฟ, \"two\"\nlines", "'=HYPERLINK(1)"))
         self.assertEqual((r[0]["payment_time_utc"], r[0]["block"], r[0]["currency"]), ("1970-01-01 02:13:20", "80", "TAZ"))
+
+    def prices(self, *rows):
+        pulse.H = pulse._db(); self.addCleanup(setattr, pulse, "H", None); self.addCleanup(pulse.H.close); pulse.H.execute("DELETE FROM snap")
+        for t, price in rows: pulse.H.execute("INSERT INTO snap VALUES (?,1,1,'{}',?)", (t, price))
+
+    def test_export_has_the_usd_value_at_the_time(self):
+        usd = lambda: [(x["txid"], x["usd_price"], x["payment_usd"]) for x in self.rows_of_export()]
+        self.invoice("A", amount=150_000_000); self.invoice("B")
+        self.pay("t1", 50_000_000, "zc:A", height=80); self.pay("t2", 100_000_000, "zc:A", height=85); self.pay("t3", 12_345_678, "zc:A", height=1000)
+        self.scan(); self.assertEqual(usd()[0], ("t1", "", ""))   # nothing was saved
+        self.prices((7200, 1010.965), (9000, 999.0), (95_400, 400), (99_000, None), (104_400, 500))
+        self.assertEqual(usd()[0], ("t1", "", ""))   # testnet coins have no price
+        with mock.patch.object(config, "NETWORK", "main"):
+            # 8000 and 8500 s are in the half hour from 7200; the one from 99000 has no price, the nearest is an hour before it
+            self.assertEqual(usd(), [("t1", "1010.97", "505.48"), ("t2", "1010.97", "1010.97"), ("t3", "400.00", "49.38"), ("", "", "")])
+            pulse.H.execute("DELETE FROM snap WHERE t != 9000"); self.assertEqual([x[1] for x in usd()], ["999.00", "999.00", "", ""])
+
+    def test_saved_prices_are_never_old_or_changed(self):
+        self.prices(); chain = {"height": 1, "supply": 1, "pools": {}}; now = 1_800_000_000
+        def save(at, price, read_at):
+            with mock.patch.dict(pulse.STATE, {"stats": {"price": price}, "t": {"stats": read_at}}), mock.patch.object(pulse.time, "time", lambda: at): pulse._save(chain)
+            return pulse.H.execute("SELECT price FROM snap WHERE t=?", (at // 1800 * 1800,)).fetchone()[0]
+        self.assertIsNone(save(now, 50, now - 3600)); self.assertEqual(save(now + 120, 60, now + 60), 60)
+        self.assertEqual(save(now + 240, 70, now + 200), 60); self.assertEqual(save(now + 1800, 70, now + 1700), 70)
 
     def test_export_is_complete_and_private(self):
         self.merchant("N"); self.invoice("Z", mid="N"); self.invoice("A0")

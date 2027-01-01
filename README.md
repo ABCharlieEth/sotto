@@ -142,10 +142,15 @@ def from_sotto(secret, header, raw_body):   # raw_body: the bytes as received, b
 
 `GET /api/export`, or "Download history" in the dashboard, gives every invoice, oldest first, with one row per payment.
 An invoice without a payment has one row; one that was topped up has several, and its `invoice_amount` stands on the first
-row only, so both amount columns add up. `payment_note` marks extra and late payments. Times are UTC, amounts are in ZEC:
-Sotto does not know the price on the day. Text that a spreadsheet would run as a formula gets a `'` in front. Payments that
-belong to no invoice are left out. A payment that was counted but is not in the wallet right now, while it reads blocks again
-after a reorg, keeps a row that says so. If the wallet cannot be read, the answer is a 503.
+row only, so both amount columns add up. `payment_note` marks extra and late payments. Times are UTC, amounts are in ZEC.
+
+`usd_price` is the market price of 1 ZEC around the time of the payment and `payment_usd` is what the payment was worth at that
+price. Prices come from Blockchair; Pulse saves one every half hour. Both columns are empty when none was saved within about an
+hour: before this Sotto was running, on testnet, and with `ZC_PULSE_UPSTREAM`.
+
+Text that a spreadsheet would run as a formula gets a `'` in front. Payments that belong to no invoice are left out. A
+payment that was counted but is not in the wallet right now, while it reads blocks again after a reorg, keeps a row that
+says so. If the wallet cannot be read, the answer is a 503.
 
 ### Alerts
 

@@ -1,7 +1,8 @@
 """What a merchant takes away or should know about: the full history as CSV, and payments that no open invoice explains.
 Worked out from the invoices and the merchant's own wallet each time it is asked for; nothing extra is stored."""
 import csv, io, re, time
-from . import config, db, devtool, watcher, zip321
+from decimal import Decimal, ROUND_HALF_UP
+from . import config, db, devtool, pulse, watcher, zip321
 
 def _key(o): return (o["txid"], o["pool"], o["index"])
 
@@ -36,7 +37,7 @@ def _sorted_payments(mid, received):
     return invoices, mine, rest
 
 COLUMNS = ["invoice", "created_utc", "status", "label", "order_ref", "invoice_amount", "payment_amount", "currency",
-           "payment_time_utc", "payment_note", "txid", "block", "address"]
+           "usd_price", "payment_usd", "payment_time_utc", "payment_note", "txid", "block", "address"]
 NOTES = {"counted": "", "extra": "extra: the invoice was already paid", "late": "late: not counted for the invoice",
          "pending": "just arrived: not counted yet", "missing": "counted, but not in the wallet right now"}
 
@@ -46,6 +47,13 @@ def _text(s):
     """Free text for a cell. A spreadsheet runs a cell that starts like a formula, so those get a leading quote mark. So does
     such a start after a line break, a tab or a semicolon, where some spreadsheets begin a new cell."""
     return re.sub(r"(^|[;\t\r\n])(?=[=+\-@\uff1d\uff0b\uff0d\uff20])|^(?=[\t\r\n])", r"\1'", s or "")
+
+def _usd(o):
+    """[price of 1 ZEC in USD when the payment arrived, value of the payment in USD], empty when the price is not known."""
+    price = pulse.usd_at(o["time"]) if o and config.NETWORK == "main" else None   # testnet coins have no price
+    if not price: return ["", ""]
+    price = Decimal(str(price)); cents = lambda d: str(d.quantize(Decimal("0.01"), ROUND_HALF_UP))
+    return [cents(price), cents(price * o["value"] / 100_000_000)]
 
 def export_csv(mid):
     """Every invoice, oldest first, one row per payment. An invoice's amount stands on its first row only, so both
@@ -60,7 +68,7 @@ def export_csv(mid):
             rows = rows + [{"value": missing, "time": None, "kind": "missing", "txid": r["txid"] if known else "", "height": r["mined_height"] if known else ""}]
         for n, o in enumerate(rows or [None]):
             w.writerow([r["id"], _utc(r["created"]), r["status"], _text(r["label"]), _text(r["order_ref"]),
-                        zip321.zat_to_zec(r["amount_zat"]) if n == 0 else "", zip321.zat_to_zec(o["value"]) if o else "", config.TICKER,
+                        zip321.zat_to_zec(r["amount_zat"]) if n == 0 else "", zip321.zat_to_zec(o["value"]) if o else "", config.TICKER, *_usd(o),
                         *([_utc(o["time"]), NOTES[o["kind"]], o["txid"], o["height"]] if o else [""] * 4), r["address"]])
     return f.getvalue().encode("utf-8-sig")
 
